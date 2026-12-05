@@ -61,6 +61,26 @@ runtimes:
       - name: "mujoco_import"
         args: ["-c", "import mujoco, cloud_edge_robot_arm; print(mujoco.__version__)"]
 
+
+  generalized_mujoco:
+    description: "v1.3 Core 9 generalized MuJoCo EGL suite with multi-object RGB-D and dual Franka"
+    python_rel: ".envs/mujoco_v13/bin/python"
+    platforms: ["linux"]
+    optional: true
+    env:
+      RUNTIME_PROFILE: "simulation"
+      SIM_BACKEND: "generalized_mujoco"
+      MUJOCO_GL: "egl"
+      PYOPENGL_PLATFORM: "egl"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      REAL_MOTION_DISPATCH_ENABLED: "false"
+    probes:
+      - name: "mujoco_v13_import"
+        args: ["-c", "import mujoco, cv2, scipy; print(mujoco.__version__)"]
+      - name: "egl_headless_render"
+        args: ["-c", "import os; os.environ.setdefault('MUJOCO_GL','egl'); import mujoco; print('egl-ok')"]
+
   ros2_moveit:
     description: "Sibling ROS 2 Jazzy + MoveIt 2 planning-only safety dry-run environment (M3)"
     mamba_exe_rel: "../BIGsmall/cache/micromamba/bin/micromamba"

@@ -18,12 +18,15 @@ from bigsmall_harness.schemas import (
 )
 
 
-def test_export_json_schemas_creates_all_three_files(tmp_path: Path) -> None:
+def test_export_json_schemas_creates_v13_scene_contracts(tmp_path: Path) -> None:
     written = export_json_schemas(tmp_path)
     assert set(written) == {
         "benchmark_manifest.v1.json",
         "interaction_envelope.v1.json",
         "episode_result.v1.json",
+        "scene_spec.v1.json",
+        "scene_suite.v1.json",
+        "episode_metrics.v1.json",
     }
     for path in written.values():
         assert path.is_file()

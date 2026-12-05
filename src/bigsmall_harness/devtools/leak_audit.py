@@ -31,6 +31,8 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/app",
     "src/bigsmall_harness/drivers",
     "src/bigsmall_harness/perception",
+    "src/bigsmall_harness/evaluation/app_runner.py",
+    "src/bigsmall_harness/envs/generalized_mujoco/observation.py",
     "src/bigsmall_harness/skills",
     "src/bigsmall_harness/policies",
     "src/bigsmall_harness/models",

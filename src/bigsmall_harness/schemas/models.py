@@ -21,6 +21,7 @@ ActionKind = Literal[
     "hold",
     "observe",
     "stop",
+    "abstain",
 ]
 EnvelopeKind = Literal[
     "task",
@@ -73,6 +74,7 @@ class CapabilitiesSpec(BaseModel):
         "hold",
         "observe",
         "stop",
+        "abstain",
     )
     supports_non_pausing_hold: bool = True
 
@@ -186,7 +188,12 @@ class ActionPayload(BaseModel):
     skill_name: str | None = None
     target_object: str | None = None
     target_pose: tuple[float, float, float] | None = None
+    target_quat_wxyz: tuple[float, float, float, float] | None = None
     delta_pose: tuple[float, float, float] | None = None
+    arm: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]*$")
+    target_entity_id: str | None = Field(default=None, min_length=1)
+    bimanual_targets: dict[str, tuple[float, float, float]] = Field(default_factory=dict)
+    abstain: bool = False
     chunk: tuple[dict[str, Any], ...] = ()
     code_source: str | None = None
     hold_duration_s: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)

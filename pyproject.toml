@@ -96,5 +96,14 @@ warn_return_any = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ["rerun", "rerun.*", "libero.*", "cloud_edge_robot_arm.*"]
+module = [
+    "rerun",
+    "rerun.*",
+    "libero.*",
+    "cloud_edge_robot_arm.*",
+    "mujoco",
+    "mujoco.*",
+    "cv2",
+    "scipy.*",
+]
 ignore_missing_imports = true

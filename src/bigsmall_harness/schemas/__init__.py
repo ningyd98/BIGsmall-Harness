@@ -6,6 +6,16 @@ import json
 from pathlib import Path
 from typing import Any
 
+from bigsmall_harness.schemas.evaluation_metrics import (
+    BudgetLedger,
+    CostROIRow,
+    EpisodeMetrics,
+    HolmBonferroniTable,
+    HypothesisSpec,
+    MethodAggregate,
+    MTLVerdict,
+    PairedTestResult,
+)
 from bigsmall_harness.schemas.models import (
     ActionKind,
     ActionPayload,
@@ -26,6 +36,17 @@ from bigsmall_harness.schemas.models import (
     StepFeedback,
     TransportKind,
 )
+from bigsmall_harness.schemas.scene_spec import (
+    CORE_SCENE_IDS,
+    DUAL_ARM_SCENE_IDS,
+    SINGLE_ARM_SCENE_IDS,
+    OODConfig,
+    SceneObjectSpec,
+    SceneSpec,
+    SceneSuiteSpec,
+    SceneZoneSpec,
+    object_color_rgba,
+)
 
 
 def export_json_schemas(output_dir: Path, *, include_app: bool = False) -> dict[str, Path]:
@@ -35,6 +56,9 @@ def export_json_schemas(output_dir: Path, *, include_app: bool = False) -> dict[
         "benchmark_manifest.v1.json": BenchmarkManifestV1.model_json_schema(),
         "interaction_envelope.v1.json": InteractionEnvelopeV1.model_json_schema(),
         "episode_result.v1.json": EpisodeResultV1.model_json_schema(),
+        "scene_spec.v1.json": SceneSpec.model_json_schema(),
+        "scene_suite.v1.json": SceneSuiteSpec.model_json_schema(),
+        "episode_metrics.v1.json": EpisodeMetrics.model_json_schema(),
     }
     if include_app:
         from pydantic import TypeAdapter
@@ -74,6 +98,10 @@ def export_json_schemas(output_dir: Path, *, include_app: bool = False) -> dict[
 __all__ = [
     "ActionKind",
     "ActionPayload",
+    "BudgetLedger",
+    "CORE_SCENE_IDS",
+    "CostROIRow",
+    "DUAL_ARM_SCENE_IDS",
     "AggregationKind",
     "AssetSpec",
     "BenchmarkManifestV1",
@@ -82,13 +110,26 @@ __all__ = [
     "CapabilitiesSpec",
     "EnvelopeKind",
     "EpisodeResultV1",
+    "EpisodeMetrics",
     "ErrorDenominatorKind",
     "EvaluationSpec",
+    "HolmBonferroniTable",
+    "HypothesisSpec",
     "InteractionEnvelopeV1",
+    "MTLVerdict",
+    "MethodAggregate",
+    "OODConfig",
     "ObservationPayload",
+    "PairedTestResult",
     "ProvenanceRecord",
     "ResourceSpec",
+    "SINGLE_ARM_SCENE_IDS",
+    "SceneObjectSpec",
+    "SceneSpec",
+    "SceneSuiteSpec",
+    "SceneZoneSpec",
     "StepFeedback",
     "TransportKind",
     "export_json_schemas",
+    "object_color_rgba",
 ]
