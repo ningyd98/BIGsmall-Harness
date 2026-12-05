@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "chunk_output": {
+      "default": false,
+      "title": "Chunk Output",
+      "type": "boolean"
+    },
+    "image_input": {
+      "default": false,
+      "title": "Image Input",
+      "type": "boolean"
+    },
+    "nominal_hz": {
+      "default": 20.0,
+      "maximum": 50.0,
+      "minimum": 10.0,
+      "title": "Nominal Hz",
+      "type": "number"
+    },
+    "predict_timeout_s": {
+      "default": 1.0,
+      "exclusiveMinimum": 0.0,
+      "title": "Predict Timeout S",
+      "type": "number"
+    }
+  },
+  "title": "PolicyCapabilities",
+  "type": "object"
+}

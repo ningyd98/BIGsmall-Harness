@@ -1,0 +1,85 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "camera_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Camera Ids",
+      "type": "array"
+    },
+    "control_freq_hz": {
+      "default": 20,
+      "exclusiveMinimum": 0,
+      "title": "Control Freq Hz",
+      "type": "number"
+    },
+    "default_safety_profile": {
+      "default": "default",
+      "title": "Default Safety Profile",
+      "type": "string"
+    },
+    "dof": {
+      "default": 7,
+      "exclusiveMinimum": 0,
+      "title": "Dof",
+      "type": "integer"
+    },
+    "driver_id": {
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "title": "Driver Id",
+      "type": "string"
+    },
+    "embodiment_type": {
+      "default": "arm_7dof",
+      "title": "Embodiment Type",
+      "type": "string"
+    },
+    "is_simulated": {
+      "default": true,
+      "title": "Is Simulated",
+      "type": "boolean"
+    },
+    "supported_action_kinds": {
+      "default": [],
+      "items": {
+        "enum": [
+          "skill",
+          "eef_pose",
+          "directional_delta",
+          "action_chunk",
+          "code_as_policy",
+          "hold",
+          "observe",
+          "stop"
+        ],
+        "type": "string"
+      },
+      "title": "Supported Action Kinds",
+      "type": "array"
+    },
+    "supported_stages": {
+      "default": [
+        "simulation"
+      ],
+      "items": {
+        "enum": [
+          "simulation",
+          "shadow",
+          "dry_run",
+          "supervised",
+          "guarded_auto"
+        ],
+        "type": "string"
+      },
+      "title": "Supported Stages",
+      "type": "array"
+    }
+  },
+  "required": [
+    "driver_id"
+  ],
+  "title": "EmbodimentCapabilities",
+  "type": "object"
+}

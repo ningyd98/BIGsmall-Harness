@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=75", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "bigsmall-harness"
-version = "0.2.0"
-description = "BIGsmall-Harness: universal embodied-agent runtime with non-pausing world clock, consistency gating, effect-dependency recovery, and deterministic safety shield."
+version = "1.0.0a1"
+description = "开源通用具身智能应用框架，提供云边协同运行时、安全门禁和中文 Web Studio。"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.27",
@@ -27,12 +28,39 @@ dev = [
 observability = [
     "rerun-sdk>=0.35",
 ]
+studio = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "websockets>=13",
+]
+dataset = [
+    "pyarrow>=16",
+]
 
 [project.scripts]
 bigsmall-harness = "bigsmall_harness.cli:main"
 
+[project.entry-points."bigsmall_harness.drivers"]
+ros2_moveit = "bigsmall_harness.drivers.ros2_moveit:ROS2MoveItDriver"
+franka_fci = "bigsmall_harness.drivers.hardware:FrankaFCIDriver"
+ur_rtde = "bigsmall_harness.drivers.hardware:URRTDEDriver"
+piper_can = "bigsmall_harness.drivers.hardware:PiperCANDriver"
+lerobot_so100 = "bigsmall_harness.drivers.hardware:LeRobotSO100Driver"
+
+[project.entry-points."bigsmall_harness.skills"]
+observe_workspace = "bigsmall_harness.app.runtime:_observe"
+hold_position = "bigsmall_harness.app.runtime:_hold"
+
+[project.entry-points."bigsmall_harness.policies"]
+visual_servo = "bigsmall_harness.policies.controllers:VisualServoPolicy"
+moveit_motion = "bigsmall_harness.policies.controllers:MoveItMotionPolicy"
+vla_http = "bigsmall_harness.policies.vla_http:VLAHttpPolicyClient"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"bigsmall_harness.studio" = ["static/index.html", "static/assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -213,3 +213,60 @@ def test_context_engine_rolling_compression_and_embodied_agent_full_episode(tmp_
     assert result.completed_resubmissions == 0
     assert result.trace_path is not None
     assert Path(result.trace_path).is_file()
+
+
+def test_chunk_cannot_cross_workspace_after_multiple_small_deltas() -> None:
+    from bigsmall_harness.middleware import ActionContext, SafetyShieldMiddleware
+    from bigsmall_harness.schemas import ActionPayload, ObservationPayload
+
+    obs = ObservationPayload(
+        observation_id="obs",
+        episode_id="e",
+        step_index=0,
+        sim_time_s=0,
+        wall_time_s=0,
+        context_hash="hash",
+        tcp_pose=(0.77, 0, 0.3, 0, 0, 0),
+    )
+    action = ActionPayload(
+        action_id="chunk",
+        kind="action_chunk",
+        chunk=({"delta_pose": [0.02, 0, 0]}, {"delta_pose": [0.02, 0, 0]}),
+    )
+    verdict = SafetyShieldMiddleware().before_action(ActionContext("e", "t", obs, action))
+    assert verdict.outcome == "REJECT"
+    assert verdict.reasons == ("WORKSPACE_BOUND_EXCEEDED",)
+
+    conflicting = ActionPayload(
+        action_id="unsafe-target",
+        kind="eef_pose",
+        target_pose=(0.9, 0, 0.3),
+        delta_pose=(-0.2, 0, 0),
+    )
+    assert (
+        SafetyShieldMiddleware().before_action(ActionContext("e", "t", obs, conflicting)).outcome
+        == "REJECT"
+    )
+
+
+def test_realtime_g3_rejects_stale_frame_even_if_sensor_repeats_it() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from bigsmall_harness.middleware import ActionContext, ConsistencyGateMiddleware
+    from bigsmall_harness.schemas import ActionPayload, ObservationPayload
+
+    obs = ObservationPayload(
+        observation_id="obs",
+        episode_id="e",
+        step_index=0,
+        sim_time_s=0,
+        wall_time_s=0,
+        context_hash="hash",
+        clock_domain="MONO_REALTIME_V1",
+        captured_at=datetime.now(UTC) - timedelta(seconds=60),
+    )
+    action = ActionPayload(action_id="stale", kind="directional_delta", delta_pose=(0.01, 0, 0))
+    verdict = ConsistencyGateMiddleware().before_action(
+        ActionContext("e", "t", obs, action, source_observation=obs)
+    )
+    assert verdict.outcome == "REJECT"

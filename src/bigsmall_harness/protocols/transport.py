@@ -14,6 +14,8 @@ from bigsmall_harness.schemas import (
     StepFeedback,
 )
 
+OBSERVATION_QUERY = "__bigsmall_observe_v1__"
+
 
 class BenchmarkClient(ABC):
     """Transport-agnostic client consumed by EmbodiedAgent and HarnessEvalRunner."""
@@ -33,6 +35,10 @@ class BenchmarkClient(ABC):
     @abstractmethod
     def hold(self, episode_id: str, duration_s: float) -> StepFeedback:
         """Advance physics while holding posture during thinking/network latency."""
+
+    def observe(self, episode_id: str) -> ObservationPayload:
+        """通过既有只读查询信封获取最新在线观测。"""
+        return ObservationPayload.model_validate(self.query(episode_id, OBSERVATION_QUERY))
 
     @abstractmethod
     def query(
@@ -104,10 +110,14 @@ class EnvelopeDispatcher:
                     payload={"feedback": fb.model_dump(mode="json")},
                 )
             if envelope.kind == "benchmark_query":
-                result = self._adapter.query(
-                    str(envelope.payload["name"]),
-                    envelope.payload.get("params"),
-                )
+                name = str(envelope.payload["name"])
+                if name == OBSERVATION_QUERY:
+                    observation = self._adapter.observe()
+                    if observation.episode_id != ep_id:
+                        raise ValueError("观测所属回合与请求不一致")
+                    result = observation.model_dump(mode="json")
+                else:
+                    result = self._adapter.query(name, envelope.payload.get("params"))
                 return InteractionEnvelopeV1(
                     kind="query_result",
                     benchmark=benchmark,

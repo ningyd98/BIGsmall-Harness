@@ -28,7 +28,7 @@ from bigsmall_harness.schemas.models import (
 )
 
 
-def export_json_schemas(output_dir: Path) -> dict[str, Path]:
+def export_json_schemas(output_dir: Path, *, include_app: bool = False) -> dict[str, Path]:
     """Write canonical JSON Schema documents for external validation and tooling."""
     output_dir.mkdir(parents=True, exist_ok=True)
     mapping: dict[str, dict[str, Any]] = {
@@ -36,6 +36,30 @@ def export_json_schemas(output_dir: Path) -> dict[str, Path]:
         "interaction_envelope.v1.json": InteractionEnvelopeV1.model_json_schema(),
         "episode_result.v1.json": EpisodeResultV1.model_json_schema(),
     }
+    if include_app:
+        from pydantic import TypeAdapter
+
+        from bigsmall_harness.app import AppSpec, MissionRecord, StudioEvent
+        from bigsmall_harness.drivers import DriverHealth, EmbodimentCapabilities
+        from bigsmall_harness.perception import WorldState
+        from bigsmall_harness.policies import PolicyCapabilities, PolicyRequest, PolicyStepOutput
+        from bigsmall_harness.skills import SkillSpec, SkillStep
+
+        mapping.update(
+            {
+                "app_spec.v1.json": AppSpec.model_json_schema(),
+                "mission_record.v1.json": MissionRecord.model_json_schema(),
+                "embodiment_capabilities.v1.json": EmbodimentCapabilities.model_json_schema(),
+                "driver_health.v1.json": DriverHealth.model_json_schema(),
+                "skill_spec.v1.json": TypeAdapter(SkillSpec).json_schema(),
+                "skill_step.v1.json": TypeAdapter(SkillStep).json_schema(),
+                "policy_capabilities.v1.json": PolicyCapabilities.model_json_schema(),
+                "policy_request.v1.json": PolicyRequest.model_json_schema(),
+                "policy_step_output.v1.json": PolicyStepOutput.model_json_schema(),
+                "world_state.v1.json": WorldState.model_json_schema(),
+                "studio_event.v1.json": StudioEvent.model_json_schema(),
+            }
+        )
     written: dict[str, Path] = {}
     for filename, schema in mapping.items():
         path = output_dir / filename

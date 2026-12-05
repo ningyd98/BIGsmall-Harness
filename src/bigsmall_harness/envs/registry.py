@@ -82,5 +82,10 @@ def create_adapter(name: str, **kwargs: Any) -> EnvAdapter:
         return MoveItDryRunAdapter(**kwargs)
     if name == "isaac_franka":
         return IsaacFrankaAdapter(**kwargs)
+    from bigsmall_harness.drivers import DriverBenchmarkAdapter, DriverRegistry
+
+    drivers = DriverRegistry()
+    if name in drivers.names():
+        return DriverBenchmarkAdapter(drivers.create(name, **kwargs))
     available = ", ".join(sorted(BUILTIN_BENCHMARKS))
     raise KeyError(f"unknown benchmark {name!r}; expected one of: {available}")

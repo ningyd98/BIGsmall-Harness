@@ -1,0 +1,16 @@
+# 通过同级 BIGsmall 的隔离解释器，以 EGL 渲染 Franka 工作台。
+stage: simulation
+driver:
+  name: mujoco_franka
+  transport: subprocess
+  task_id: static_pick_place
+  seed: 20261201
+  kwargs:
+    mujoco_gl: egl
+safety_profile: default
+skills: [scan_workspace]
+mission_routes:
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace

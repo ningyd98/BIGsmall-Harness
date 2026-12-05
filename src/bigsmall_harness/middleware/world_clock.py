@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Protocol
 
 from bigsmall_harness.core.clock import (
     ClockDomain,
+    ensure_hardware_clock_domain,
     ensure_same_clock_domain,
-    reject_sim_time_on_real_robot,
 )
 from bigsmall_harness.core.network import NetworkInjector, NetworkSchedule
 from bigsmall_harness.middleware.base import (
@@ -16,8 +17,11 @@ from bigsmall_harness.middleware.base import (
     HarnessMiddleware,
     MiddlewareDecision,
 )
-from bigsmall_harness.protocols.transport import BenchmarkClient
-from bigsmall_harness.schemas import ObservationPayload
+from bigsmall_harness.schemas import ObservationPayload, StepFeedback
+
+
+class HoldTransport(Protocol):
+    def hold(self, episode_id: str, duration_s: float) -> StepFeedback: ...
 
 
 @dataclass(frozen=True)
@@ -48,7 +52,7 @@ class WorldClockMiddleware(HarnessMiddleware):
         is_real_robot: bool = False,
     ) -> None:
         if is_real_robot:
-            reject_sim_time_on_real_robot(clock_domain)
+            ensure_hardware_clock_domain(clock_domain)
         self._clock_domain = clock_domain
         self._pause = pause_world_during_thinking
         self._schedule = network_schedule
@@ -86,7 +90,7 @@ class WorldClockMiddleware(HarnessMiddleware):
 
     def advance_for_remote_call(
         self,
-        client: BenchmarkClient,
+        client: HoldTransport,
         *,
         episode_id: str,
         sent_bytes: int,

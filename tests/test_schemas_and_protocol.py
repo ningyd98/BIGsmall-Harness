@@ -30,6 +30,22 @@ def test_export_json_schemas_creates_all_three_files(tmp_path: Path) -> None:
         assert path.stat().st_size > 100
 
 
+def test_dev_schemas_adds_app_and_studio_contracts(tmp_path: Path) -> None:
+    from bigsmall_harness.cli import main
+
+    assert main(["dev", "schemas", "--output", str(tmp_path)]) == 0
+    assert {
+        "app_spec.v1.json",
+        "mission_record.v1.json",
+        "embodiment_capabilities.v1.json",
+        "skill_spec.v1.json",
+        "policy_request.v1.json",
+        "world_state.v1.json",
+        "studio_event.v1.json",
+        "benchmark_manifest.v1.json",
+    } <= {path.name for path in tmp_path.iterdir()}
+
+
 def test_observation_payload_rejects_ground_truth_fields() -> None:
     with pytest.raises(Exception):  # noqa: B017
         ObservationPayload.model_validate(

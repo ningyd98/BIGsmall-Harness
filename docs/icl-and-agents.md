@@ -97,3 +97,54 @@
 2. **严禁时间域混用**：任何标记为 `SIM_TIME_V1` 的时钟配置在真机控制入口均会被硬性拒绝。
 3. **MoveIt 2 仅规划演练**：`MoveItDryRunAdapter` 严格校验 `sent_to_hardware == false` 且 `direct_moveit_execute_called == false`，绝不触发真实控制器执行。
 4. **安全护栏不可绕过**：`SafetyShieldMiddleware` 位于执行链末端，不接受来自模型输出、提示词或配置文件的“绕过护栏”请求。
+
+## 6. 从会话故障回到仿真和知识包
+
+应用会话保存在 `sessions/<应用目录>/<session_id>/`。官方样板使用 `sessions/tabletop_arm_workstation/`。在 Studio「会话与回放」读取会话 ID，也可在应用的会话目录中查找 `events.jsonl`。以下示例中，先在样板完成包含实际移动的搬运任务，并将会话目录名替换为刚才的 ID。
+
+```bash
+session_dir='sessions/tabletop_arm_workstation/<session_id>'
+./scripts/bigsmall-harness replay inspect "$session_dir"
+./scripts/bigsmall-harness replay sim-repro "$session_dir" --output-root sessions/reproductions
+./scripts/bigsmall-harness replay export-lerobot "$session_dir" \
+  --output results/tabletop-dataset --format auto
+```
+
+- `inspect` 显示任务状态和首次失败、G3 或安全拦截的事件序号，可与 Studio 时间线互查。
+- `sim-repro` 使用本地 `fake_arm` 重新执行记录中的任务、种子和支持的样板扰动，生成新的会话。用 `--app <app.yaml>` 提供受信任的本地自定义技能与配置。对其他来源驱动的复现是安全仿真投影，设备动力学和外部推理结果可能不同。
+- `export-lerobot` 接受一个或多个会话目录。训练样本来自成功任务中的已执行动作，或执行了人工修改且满足导出条件的任务。只读扫描或单纯的审批事件不会产生动作样本。
+
+### LeRobot v2.1 目录及格式
+
+输出包括 `meta/info.json`、`meta/tasks.jsonl`、`meta/episodes.jsonl`、`data/chunk-000/episode_*` 与 `images/` 多视角 PNG 目录。`meta/provenance.jsonl` 记录真实时间、动作、所属技能步骤和参考观测。动作标签按来源驱动映射为末端绝对 XYZ（米）和夹爪指令。G4 核验失败的尝试和无法映射为单步目标的动作会跳过。名义时间轴按动作样本生成。训练前应检查相机、状态特征和动作编码是否与目标模型一致。
+
+`auto` 在安装 PyArrow 时生成 Parquet，否则生成 JSONL。可通过以下命令安装可选依赖，之后显式指定 `--format parquet`。使用与 v2.1 匹配的读取器或按官方方式迁移数据。JSONL 是同布局交换格式，需按 `meta/info.json` 转换为 Parquet 或调用 LeRobot 数据集写入接口后用于原生训练。[LeRobot 官方数据集迁移指南](https://huggingface.co/docs/lerobot/main/en/porting_datasets_v3)
+
+```bash
+.venv/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[dataset]'
+```
+
+### 从反思草稿建立知识包新版本
+
+对有失败或保护拦截事件的会话运行 `reflect`。可传入多个会话，按 G3、G4、Safety 和技能失败汇总。以下流程先生成供人工审阅的草稿，随后把通过核对的内容并入已索引的恢复经验。
+
+```bash
+work_root=$(mktemp -d)
+failure_session='sessions/tabletop_arm_workstation/<失败或扰动会话ID>'
+./scripts/bigsmall-harness replay reflect "$failure_session" \
+  --output "$work_root/reflection.md"
+./scripts/bigsmall-harness icl materialize \
+  --workspace-record "$work_root/workspace.json" \
+  apps/tabletop_arm_workstation/icl_package "$work_root/workspace"
+```
+
+审查 `reflection.md` 中引用的事件、失败归因和建议。把审核通过的经验编辑到 `$work_root/workspace/recovery.md`，再冻结并核对父清单指纹。
+
+```bash
+./scripts/bigsmall-harness icl snapshot --workspace-record "$work_root/workspace.json" \
+  --package-id tabletop-workstation-v2 "$work_root/icl_package_v2"
+./scripts/bigsmall-harness icl verify "$work_root/icl_package_v2"
+./scripts/bigsmall-harness icl inspect "$work_root/icl_package_v2"
+```
+
+将应用配置中的 `icl_package_dir` 指向新包后重启，Studio「系统与知识包」会显示新标识和清单指纹。[Studio 操作入口](web-studio.md)

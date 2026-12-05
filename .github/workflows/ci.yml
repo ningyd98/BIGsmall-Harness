@@ -1,0 +1,49 @@
+name: 持续集成
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python 3.12 静态检查与离线测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装开发依赖
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[dev,studio,observability]'
+      - name: 执行静态检查
+        run: ./scripts/bigsmall-harness dev check
+      - name: 执行仅允许回环网络的 pytest
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set lo up
+            exec runuser -u "$SUDO_USER" -- .venv/bin/python -m pytest -v \
+              -m "not libero and not moveit and not isaac and not bigsmall_mujoco"
+          '
+
+  studio:
+    name: Node 18 Studio 构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+          cache: npm
+          cache-dependency-path: studio-web/package-lock.json
+      - name: 安装锁定依赖并构建
+        run: |
+          npm ci --registry=https://registry.npmmirror.com
+          npm run build

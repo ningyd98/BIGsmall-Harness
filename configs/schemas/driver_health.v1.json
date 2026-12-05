@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "clock_domain": {
+      "enum": [
+        "WALL_TIME_V1",
+        "SIM_TIME_V1",
+        "MONO_REALTIME_V1"
+      ],
+      "title": "Clock Domain",
+      "type": "string"
+    },
+    "connected": {
+      "title": "Connected",
+      "type": "boolean"
+    },
+    "details": {
+      "additionalProperties": true,
+      "title": "Details",
+      "type": "object"
+    },
+    "estop_active": {
+      "default": false,
+      "title": "Estop Active",
+      "type": "boolean"
+    },
+    "last_heartbeat_s": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Last Heartbeat S"
+    },
+    "stage": {
+      "enum": [
+        "simulation",
+        "shadow",
+        "dry_run",
+        "supervised",
+        "guarded_auto"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "watchdog_ok": {
+      "default": false,
+      "title": "Watchdog Ok",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "connected",
+    "stage",
+    "clock_domain"
+  ],
+  "title": "DriverHealth",
+  "type": "object"
+}

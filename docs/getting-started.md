@@ -6,8 +6,9 @@
 
 ## 1. 环境前置要求
 
-- **操作系统**：Linux（完整支持全部 5 类后端与 GPU 加速）或 macOS（支持 `core_harness`、`fake_manipulation` 与离线开发测试）。
-- **Python 版本**：主控框架要求 **Python >= 3.12**；LIBERO 隔离工作进程使用独立 **Python 3.11**（由 `micromamba` 自动创建，不与主环境冲突）。
+- **操作系统**：用 Linux 运行全部可选后端。主控和零 GPU 仿真也可在 macOS 上运行。
+- **Python 版本**：主控和 CI 使用 **Python 3.12**；LIBERO 隔离工作进程使用独立 **Python 3.11**（由 `micromamba` 自动创建，不与主环境冲突）。
+- **前端开发**：Node 18（最低 18.19.1）。运行仓库随附的 Studio 静态构建产物无需 Node。
 - **推荐硬件（GPU 后端）**：NVIDIA GPU ≥ 16 GB VRAM（已在 RTX 4070 Ti SUPER 16 GB + 62 GB RAM 环境验证）。
 - **无需 Docker**：本框架采用“零 Docker 优先”策略，所有异构仿真后端通过独立进程组与本地回环 HTTP 协议隔离运行。
 
@@ -15,16 +16,25 @@
 
 ## 2. 安装主控环境（`.venv`）
 
-```bash
-git clone https://github.com/ningyd98/BIGsmall-Harness.git
-cd BIGsmall-Harness
+获取仓库源码后，在仓库根目录执行。
 
+```bash
 python3.12 -m venv .venv
-# 如在国内网络环境，可附加 -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv/bin/pip install -e ".[dev,observability]"
+.venv/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  -e '.[dev,studio,observability]'
 ```
 
-安装完成后，执行静态质量检查与离线单元测试：
+发行版名称为 `v1.0.0-alpha.1`，Python 包版本为 `1.0.0a1`。需要 Parquet 导出时可额外安装 `.[dataset]`。
+
+安装完成后，可直接启动零 GPU 工作站。
+
+```bash
+./scripts/bigsmall-harness studio --app apps/tabletop_arm_workstation/app.yaml
+```
+
+打开 [本机工作站](http://127.0.0.1:7860) 后提交「扫描工作台」。查看 [样板演练](../apps/tabletop_arm_workstation/README.md) 或 [开发自己的应用](app-development.md)。
+
+另开终端执行静态质量检查和离线测试。测试使用本地回环服务，筛选表达式排除外部模拟器及 ROS 环境测试。
 
 ```bash
 ./scripts/bigsmall-harness dev check

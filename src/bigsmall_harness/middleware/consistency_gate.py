@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from bigsmall_harness.core.clock import sim_time_to_utc
+from bigsmall_harness.core.clock import RealtimeClock, sim_time_to_utc
 from bigsmall_harness.core.evidence import (
     ActionEvidenceContract,
     VisualEvidence,
@@ -31,10 +31,13 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
         mode: GateAblationMode = "full",
         default_geometric_error_m: float = 0.0021,
         default_motion_bound_m_s: float = 0.0,
+        sensor_requirements: tuple[str, ...] = ("overhead_rgbd",),
     ) -> None:
         self._mode = mode
         self._default_error_m = default_geometric_error_m
         self._default_motion_m_s = default_motion_bound_m_s
+        self._sensors = sensor_requirements
+        self._realtime = RealtimeClock()
         self._rejections = 0
 
     @property
@@ -47,10 +50,10 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
 
         source = ctx.source_observation or ctx.observation
         now_obs = ctx.observation
-        now_dt = sim_time_to_utc(now_obs.sim_time_s)
-        captured_dt = (
-            now_dt if self._mode == "no_time_validity" else sim_time_to_utc(source.sim_time_s)
-        )
+        sim_time = now_obs.clock_domain == "SIM_TIME_V1"
+        now_dt = sim_time_to_utc(now_obs.sim_time_s) if sim_time else self._realtime.now_utc()
+        source_dt = sim_time_to_utc(source.sim_time_s) if sim_time else source.captured_at
+        captured_dt = now_dt if self._mode == "no_time_validity" else source_dt
         geo_err = (
             0.0
             if self._mode == "no_uncertainty"
@@ -79,7 +82,7 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
             evidence=evidence,
             expected_duration_s=ctx.action.expected_duration_s,
             allowed_error_m=ctx.action.allowed_error_m,
-            sensor_requirements=("overhead_rgbd",),
+            sensor_requirements=self._sensors,
             plan_version=ctx.action.plan_version,
             command_seq=ctx.action.command_seq,
             context_hash=ctx.action.source_context_hash or source.context_hash,

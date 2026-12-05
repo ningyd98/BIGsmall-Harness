@@ -1,0 +1,23 @@
+# LeRobot SO-100 / SO-101 的锁定模板。默认使用本地替身，现场设备和 SDK 无需接入。
+# 现场标定由操作者确认机型、舵机编号及零位、工具中心点和安全工作区，再生成标定文件。
+# 现场解锁记录包含 calibration_sha256、operator_id、confirmed_at_utc、estop_watchdog_ms 和 env_unlock_ack。
+# 标定文件经 calibration_path 提供，内容必须与 calibration_sha256 一致。
+# 实机阶段需要独立审核、BIGSMALL_ALLOW_REAL_HARDWARE 环境确认、有限安全配置和受信任设备后端。
+stage: dry_run
+driver:
+  name: lerobot_so100
+  transport: inprocess
+  kwargs:
+    dry_run_simulator: true
+    clock_domain: MONO_REALTIME_V1
+    robot_model: so100
+    watchdog_ms: 500
+perception:
+  sensor_requirements: [proprio]
+safety_profile: default
+skills: [scan_workspace]
+mission_routes:
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace
