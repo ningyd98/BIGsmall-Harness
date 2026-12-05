@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 from bigsmall_harness.core.clock import (
     ClockDomain,
+    ensure_hardware_clock_domain,
     ensure_same_clock_domain,
-    reject_sim_time_on_real_robot,
 )
 from bigsmall_harness.core.network import NetworkInjector, NetworkSchedule
 from bigsmall_harness.middleware.base import (
@@ -48,7 +48,7 @@ class WorldClockMiddleware(HarnessMiddleware):
         is_real_robot: bool = False,
     ) -> None:
         if is_real_robot:
-            reject_sim_time_on_real_robot(clock_domain)
+            ensure_hardware_clock_domain(clock_domain)
         self._clock_domain = clock_domain
         self._pause = pause_world_during_thinking
         self._schedule = network_schedule

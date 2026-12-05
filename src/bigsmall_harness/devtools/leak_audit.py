@@ -26,6 +26,13 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/middleware",
     "src/bigsmall_harness/tools/toolkit.py",
     "src/bigsmall_harness/tools/mcp_bridge.py",
+    "src/bigsmall_harness/app",
+    "src/bigsmall_harness/drivers",
+    "src/bigsmall_harness/perception",
+    "src/bigsmall_harness/skills",
+    "src/bigsmall_harness/policies",
+    "src/bigsmall_harness/models",
+    "src/bigsmall_harness/studio",
 )
 
 
