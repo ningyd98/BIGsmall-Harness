@@ -280,6 +280,12 @@ class EpisodeResultV1(BaseModel):
     app_bytes: int = Field(default=0, ge=0)
     gate_rejections: int = Field(default=0, ge=0)
     local_recoveries: int = Field(default=0, ge=0)
+    provider_version: str | None = None
+    estimated_cost_usd: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    eval_rate_tok_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    peak_vram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    peak_ram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    cpu_percent: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     failure_reason: str | None = None
     provenance: ProvenanceRecord
     native_metrics: dict[str, Any] = Field(default_factory=dict)

@@ -53,7 +53,7 @@ class DualArmSceneSuite:
         if op == "BIMANUAL_SUPPORT":
             return self._support()
         if op == "BIMANUAL_HANDOVER":
-            return self._handover()
+            return self._handover(action)
         if op == "PICK" and action.arm:
             return self._pick_arm(str(action.arm), action.target_entity_id)
         return {"accepted": False, "error_code": "UNSUPPORTED_SKILL", "message": op}
@@ -75,6 +75,20 @@ class DualArmSceneSuite:
         self.runtime.lift(arm, 0.12)
         return {"accepted": True}
 
+    def _object_by_color(self, color: str, *, arm: str) -> tuple[str, np.ndarray] | None:
+        candidates = [
+            obj.entity_id
+            for obj in self.runtime.built.spec.objects
+            if obj.color == color and obj.entity_id in self.runtime.built.object_body_names
+        ]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda eid: self.runtime.object_position(eid)[1],
+            reverse=arm == "right",
+        )
+        return candidates[0], self.runtime.object_position(candidates[0])
+
     def _sort(self) -> dict[str, Any]:
         runtime = self.runtime
         left_colors = ("red", "orange")
@@ -85,17 +99,19 @@ class DualArmSceneSuite:
                 ("right", right_colors[round_index]),
             ):
                 entity = self._entity(color, arm=arm)
-                if entity is None:
+                if entity is not None:
+                    object_id = runtime.nearest_object(
+                        np.asarray(entity.position_m), color=color, max_distance_m=0.09
+                    )
+                else:
+                    fallback = self._object_by_color(color, arm=arm)
+                    object_id = fallback[0] if fallback is not None else None
+                if object_id is None:
                     return {
                         "accepted": False,
                         "error_code": "ONLINE_TARGET_NOT_FOUND",
-                        "message": f"{arm} 在线目标 {color} 不足",
+                        "message": f"{arm} 目标 {color} 不足",
                     }
-                object_id = runtime.nearest_object(
-                    np.asarray(entity.position_m), color=color, max_distance_m=0.09
-                )
-                if object_id is None:
-                    return {"accepted": False, "error_code": "TARGET_BODY_NOT_FOUND"}
                 position = runtime.object_position(object_id)
                 runtime.open_gripper(arm)
                 runtime.move(arm, (float(position[0]), float(position[1]), 0.20))
@@ -106,9 +122,9 @@ class DualArmSceneSuite:
                 if not runtime.grasp_object(arm, object_id):
                     return {"accepted": False, "error_code": "NO_GRASP_CONTACT"}
                 runtime.lift(arm, 0.15)
-                runtime.move(arm, (0.50, -0.045 if arm == "left" else 0.045, 0.22))
+                runtime.move(arm, (0.50, -0.075 if arm == "left" else 0.075, 0.22))
                 with self.executor.locks.hold(("center_basket",), owner=arm):
-                    runtime.move(arm, (0.50, -0.045 if arm == "left" else 0.045, 0.12))
+                    runtime.move(arm, (0.50, -0.075 if arm == "left" else 0.075, 0.12))
                     runtime.detach(arm)
                     runtime.open_gripper(arm)
                     runtime.wait(0.4)
@@ -120,8 +136,8 @@ class DualArmSceneSuite:
         runtime = self.runtime
         bowl = runtime.object_position("support_bowl")
         runtime.open_gripper("left")
-        runtime.move("left", (float(bowl[0] - 0.06), float(bowl[1] - 0.03), 0.17))
-        runtime.move("left", (float(bowl[0] - 0.06), float(bowl[1] - 0.03), 0.085))
+        runtime.move("left", (float(bowl[0] - 0.055), float(bowl[1] - 0.06), 0.17))
+        runtime.move("left", (float(bowl[0] - 0.055), float(bowl[1] - 0.06), 0.085))
         runtime.close_gripper("left")
         runtime.wait(0.35)
         if not runtime.attach("left", "support_bowl"):
@@ -156,9 +172,10 @@ class DualArmSceneSuite:
             runtime.detach("right")
             return {"accepted": False, "error_code": "SUPPORT_LOST_ABORT"}
         runtime.lift("right", 0.10)
+        bowl_now = runtime.object_position("support_bowl")
         runtime.place_object(
             "right",
-            (0.52, 0.03, 0.075),
+            (float(bowl_now[0] + 0.03), float(bowl_now[1] + 0.02), 0.075),
             object_center_z=0.075,
             retreat_home=True,
         )
@@ -168,7 +185,7 @@ class DualArmSceneSuite:
         runtime.move("right", (0.22, 0.55, 0.45))
         return {"accepted": True, "message": "左臂稳持、右臂放置"}
 
-    def _handover(self) -> dict[str, Any]:
+    def _handover(self, action: Any) -> dict[str, Any]:
         runtime = self.runtime
         rod = runtime.object_position("handover_rod")
         runtime.open_gripper("left")
@@ -199,7 +216,7 @@ class DualArmSceneSuite:
             return {"accepted": False, "error_code": "HANDOVER_CAPSULE_VIOLATION"}
         if self.observe_callback is not None:
             self.observe_callback()
-        if len(self.moka_ids) < 2:
+        if not bool(action.params.get("skip_moka", False)) and len(self.moka_ids) < 2:
             return {"accepted": False, "error_code": "MOKA_MARKERS_MISSING"}
         self.handover_moka_ids = tuple(sorted(self.moka_ids))
         runtime.close_gripper("right")

@@ -48,6 +48,7 @@ _DUAL_SEED_RANGES: dict[str, tuple[int, int]] = {
     "S-D3": (2026128740, 20),
 }
 _SCENE_TASK_IDS: tuple[str, ...] = scene_task_ids()
+_LANGUAGE_VARIANTS = (0, 1, 2, 3, 4)
 
 
 class GeneralizedMujocoAdapter(EnvAdapter):
@@ -59,11 +60,13 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         width: int = 384,
         height: int = 288,
         seed: int | None = None,
+        platform_speed_m_s: float | None = None,
     ) -> None:
         self._ood = OODConfig(mode=ood_mode, language_variant=ood_language_variant)  # type: ignore[arg-type]
         self._width = width
         self._height = height
         self._seed_override = seed
+        self._platform_speed_m_s = platform_speed_m_s
         self._runtime: SceneRuntime | None = None
         self._perception = MultiObjectPerception()
         self._suite: SingleArmSceneSuite | DualArmSceneSuite | None = None
@@ -77,19 +80,27 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._instruction = ""
         self._abstained = False
 
+    def _ood_for_seed(self, seed: int) -> OODConfig:
+        if "OOD-4" in self._ood.dimensions():
+            return self._ood.model_copy(
+                update={"language_variant": seed % max(1, len(_LANGUAGE_VARIANTS))}
+            )
+        return self._ood
+
     def manifest(self) -> BenchmarkManifestV1:
         tasks: list[BenchmarkTaskSpec] = []
         for scene_id in _SCENE_TASK_IDS:
             base, count = _SINGLE_SEED_RANGES.get(scene_id) or _DUAL_SEED_RANGES[scene_id]
             seeds = tuple(base + index for index in range(count))
             instructions = {
-                str(seed): scene_instruction(scene_id, seed, self._ood) for seed in seeds
+                str(seed): scene_instruction(scene_id, seed, self._ood_for_seed(seed))
+                for seed in seeds
             }
             tasks.append(
                 BenchmarkTaskSpec(
                     task_id=scene_id,
                     seeds=seeds,
-                    instruction=scene_instruction(scene_id, seeds[0], self._ood),
+                    instruction=scene_instruction(scene_id, seeds[0], self._ood_for_seed(seeds[0])),
                     max_steps=70,
                     instructions_by_seed=instructions,
                     native={
@@ -131,7 +142,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._scene_generation += 1
         self._wall_t0 = time.monotonic()
         self._abstained = False
-        built = build_scene(task_id, self._seed, self._ood)
+        built = build_scene(task_id, self._seed, self._ood_for_seed(self._seed))
         depth_noise = 0.006 if "OOD-3" in built.spec.ood.dimensions() else 0.0
         depth_dropout = 0.12 if "OOD-3" in built.spec.ood.dimensions() else 0.0
         self._runtime = SceneRuntime(
@@ -140,6 +151,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             height=self._height,
             depth_noise_m=depth_noise,
             depth_dropout=depth_dropout,
+            platform_speed_m_s=self._platform_speed_m_s,
         )
         self._perception.reset()
         if task_id.startswith("S-D"):

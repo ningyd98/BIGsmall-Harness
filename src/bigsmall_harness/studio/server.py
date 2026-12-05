@@ -386,6 +386,10 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
         except WebSocketDisconnect:
             return
 
+    from bigsmall_harness.studio.v13_console import register_v13_routes
+
+    register_v13_routes(app)
+
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
         if path.startswith(("api/", "ws/")):

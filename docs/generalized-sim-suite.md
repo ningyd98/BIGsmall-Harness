@@ -29,3 +29,15 @@ AST 扫描。
   恢复上限 `Rcap = 60.0 s`。
 - `evaluation/app_runner.py` 将 `EmbodiedApp` 任务与矩阵结果桥接，保留
   `completed_resubmissions`、G3 拦截、G4 局部恢复等原账本指标。
+
+## 4. 双臂与 Web Studio
+
+- Dual-Franka 沿 Y 轴并排，三视角 `overhead_rgbd`、`left_wrist_rgb`、
+  `right_wrist_rgb`；腕部 MOKA 色标在 overhead 与对侧腕相机中形成多视角
+  一致编号，交接门控要求 `<= 8 mm`。
+- `skills/bimanual_executor.py` 提供字典序共享资源锁、租约、持续维护型
+  不变量和安全检查点；`middleware/safety_shield.py` 提供 1 cm 步长全连杆
+  胶囊预演。
+- `studio-web` 新增「泛化场景」工作区：Core 9 切换、三视角网格、MOKA 叠层、
+  四维 OOD 开关、中途改口、MTL 告警与离线成功判定。使用 Node 18.19.1
+  锁定 Vite 5.4 构建。

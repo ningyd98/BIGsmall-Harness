@@ -1,0 +1,13 @@
+matrix_id: exp8c
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: none
+tasks: [S-C1]
+agents:
+  - ../agents/v13_M7_zs_full_rtt0.yaml
+  - ../agents/v13_M7_zs_full_rtt150.yaml
+  - ../agents/v13_M7_zs_full_rtt450.yaml
+  - ../agents/v13_M3_event_no_g3_rtt0.yaml
+  - ../agents/v13_M3_event_no_g3_rtt150.yaml
+  - ../agents/v13_M3_event_no_g3_rtt450.yaml

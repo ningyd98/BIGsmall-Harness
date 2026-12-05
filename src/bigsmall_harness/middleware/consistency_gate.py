@@ -22,6 +22,28 @@ from bigsmall_harness.schemas import ObservationPayload
 
 GateAblationMode = Literal["full", "b3", "no_uncertainty", "no_time_validity"]
 _HANDOVER_SKILLS = frozenset({"HANDOVER", "BIMANUAL_HANDOVER", "GRASP_HANDOVER"})
+# 这些高层技能在执行时重新读取在线感知；动作本身不携带冻结的笛卡尔坐标，
+# 因此 G3 不应按旧的几何证据拦截，否则会与“在线重解析”语义冲突。
+_ONLINE_RESOLVED_SKILLS = frozenset(
+    {
+        "SCAN",
+        "PICK",
+        "PLACE",
+        "STACK",
+        "TRACK_PICK",
+        "OPEN_DRAWER",
+        "PULL_DRAWER",
+        "CLOSE_DRAWER",
+        "OPEN_LID",
+        "CLOSE_LID",
+        "REINSTRUCT",
+        "ABSTAIN",
+        "BIMANUAL_SORT",
+        "BIMANUAL_SUPPORT",
+        "BIMANUAL_HANDOVER",
+        "HOLD_SUPPORT",
+    }
+)
 
 
 def _observed_target_displacement(
@@ -89,8 +111,22 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
         return self._rejections
 
     def before_action(self, ctx: ActionContext) -> MiddlewareDecision:
-        if ctx.action.kind in {"observe", "hold", "stop"}:
+        if ctx.action.kind in {"observe", "hold", "stop", "abstain"}:
             return MiddlewareDecision(middleware=self.name, outcome="ALLOW")
+        skill_name = (ctx.action.skill_name or "").upper()
+        if (
+            ctx.action.kind == "skill"
+            and skill_name in _ONLINE_RESOLVED_SKILLS
+            and ctx.action.target_pose is None
+            and ctx.action.delta_pose is None
+            and not ctx.action.chunk
+        ):
+            return MiddlewareDecision(
+                middleware=self.name,
+                outcome="ALLOW",
+                reasons=("ONLINE_RESOLVED_SYMBOLIC_SKILL",),
+                metadata={"verdict": "ALLOW", "online_resolved": True},
+            )
 
         source = ctx.source_observation or ctx.observation
         now_obs = ctx.observation

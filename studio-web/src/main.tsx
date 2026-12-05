@@ -1,6 +1,6 @@
 import {
   Activity, OctagonAlert, Boxes, CircuitBoard, Clock3, Gauge, HardDrive, History,
-  LayoutDashboard, Radio, ShieldCheck, Terminal, type LucideIcon,
+  LayoutDashboard, LayoutGrid, Radio, ShieldCheck, Terminal, type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,12 +10,13 @@ import { Middleware } from "./middleware";
 import { Safety } from "./safety";
 import { Sessions } from "./sessions";
 import { Skills } from "./skills";
+import { Generalized } from "./generalized";
 import { System } from "./system";
 import { Tasks } from "./tasks";
 import { clockLabels, ErrorNotice, Feedback, StageName } from "./ui";
 import "./style.css";
 
-type Workspace = "tasks" | "middleware" | "safety" | "skills" | "sessions" | "system";
+type Workspace = "tasks" | "middleware" | "safety" | "skills" | "sessions" | "system" | "generalized";
 
 const workspaces: { id: Workspace; title: string; icon: LucideIcon }[] = [
   { id: "tasks", title: "任务控制台", icon: LayoutDashboard },
@@ -24,6 +25,7 @@ const workspaces: { id: Workspace; title: string; icon: LucideIcon }[] = [
   { id: "skills", title: "技能与策略", icon: Boxes },
   { id: "sessions", title: "会话与回放", icon: History },
   { id: "system", title: "系统与知识包", icon: CircuitBoard },
+  { id: "generalized", title: "泛化场景", icon: LayoutGrid },
 ];
 
 function currentWorkspace() {
@@ -76,6 +78,7 @@ function App() {
         {workspace === "skills" && <Skills state={state} refresh={refresh} />}
         {workspace === "sessions" && <Sessions liveEvents={events} />}
         {workspace === "system" && <System state={state} />}
+        {workspace === "generalized" && <Generalized />}
       </main>
     </div>
   );

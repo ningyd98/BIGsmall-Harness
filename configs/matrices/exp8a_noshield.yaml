@@ -1,0 +1,9 @@
+matrix_id: exp8a_noshield
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: none
+tasks:
+  - S-A2
+agents:
+  - ../agents/v13_M7_no_shield.yaml

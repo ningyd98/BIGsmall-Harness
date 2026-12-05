@@ -59,6 +59,7 @@ def build_observation(
         "arms": arm_states,
         "scene_id": runtime.built.spec.scene_id,
         "scene_family": runtime.built.spec.family,
+        "scene_variant": runtime.built.special.get("variant", runtime.built.spec.scene_id),
         "available_cameras": camera_ids,
         "gripper_width_m": arm_states[primary_arm]["gripper_width_m"],
         "platform_visible": runtime.built.platform_joint is not None,
@@ -93,6 +94,16 @@ def build_observation(
             metadata["online_target_center_m"] = [round(v, 6) for v in target.position_m]
     moka = estimate_moka_markers(observation)
     metadata.update(moka.to_metadata())
+    metadata["moka_overlay"] = [
+        {
+            "marker_id": detection.marker_id,
+            "camera_id": detection.camera_id,
+            "u": round(detection.u, 2),
+            "v": round(detection.v, 2),
+            "radius_px": round(detection.radius_px, 2),
+        }
+        for detection in moka.detections
+    ]
     if runtime.built.spec.zones:
         zone = runtime.built.spec.zones[0]
         metadata["online_goal_center_m"] = [round(v, 6) for v in zone.center_m]

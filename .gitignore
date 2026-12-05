@@ -12,4 +12,3 @@ artifacts/
 node_modules/
 sessions/
 .venv
-MUJOCO_LOG.TXT

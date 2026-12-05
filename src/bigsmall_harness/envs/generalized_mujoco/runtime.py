@@ -87,6 +87,7 @@ class SceneRuntime:
         height: int = 288,
         depth_noise_m: float = 0.0,
         depth_dropout: float = 0.0,
+        platform_speed_m_s: float | None = None,
     ) -> None:
         self.built = built
         self.model = built.model
@@ -95,6 +96,11 @@ class SceneRuntime:
         self.height = height
         self._depth_noise_m = float(depth_noise_m)
         self._depth_dropout = float(depth_dropout)
+        self._platform_speed_m_s = (
+            float(platform_speed_m_s)
+            if platform_speed_m_s is not None
+            else float(built.special.get("platform_speed_m_s", 0.03))
+        )
         self._noise_rng = np.random.default_rng(built.spec.seed)
         self._renderer = mujoco.Renderer(self.model, height=height, width=width)
         self._renderer.disable_depth_rendering()
@@ -177,9 +183,7 @@ class SceneRuntime:
             address = self.model.jnt_qposadr[self.model.joint(self.built.drawer_joint).id]
             self._initial_drawer_qpos = float(self.data.qpos[address])
         if self.built.platform_joint:
-            self.data.ctrl[self.model.actuator("platform_act").id] = float(
-                self.built.special.get("platform_speed_m_s", 0.03)
-            )
+            self.data.ctrl[self.model.actuator("platform_act").id] = self._platform_speed_m_s
         # 让初始物体稳定贴桌。
         for _ in range(60):
             mujoco.mj_step(self.model, self.data)

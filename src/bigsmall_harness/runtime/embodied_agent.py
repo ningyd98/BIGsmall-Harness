@@ -98,6 +98,9 @@ class EmbodiedAgent:
         edge_requests = 0
         prompt_tokens = 0
         completion_tokens = 0
+        cloud_wall_s = 0.0
+        edge_wall_s = 0.0
+        planner_edge_requests = 0
         app_bytes = 0
         steps_executed = 0
         parse_errors = 0
@@ -120,6 +123,10 @@ class EmbodiedAgent:
             app_bytes += proposal.sent_bytes + proposal.received_bytes
             if proposal.is_cloud_call:
                 cloud_requests += 1
+                cloud_wall_s += max(0.0, proposal.wall_latency_s)
+            elif proposal.metadata.get("edge_model_call"):
+                planner_edge_requests += 1
+                edge_wall_s += max(0.0, proposal.wall_latency_s)
             if "parse_error" in proposal.metadata:
                 parse_errors += 1
 
@@ -391,6 +398,15 @@ class EmbodiedAgent:
             app_bytes=app_bytes,
             gate_rejections=gate_mw.rejections if gate_mw is not None else 0,
             local_recoveries=recovery_mw.local_recoveries if recovery_mw is not None else 0,
+            provider_version=getattr(self._planner, "provider_version", None),
+            eval_rate_tok_s=(
+                round(
+                    completion_tokens / max(1e-6, cloud_wall_s + edge_wall_s),
+                    3,
+                )
+                if (cloud_wall_s + edge_wall_s) > 0
+                else 0.0
+            ),
             failure_reason=failure_reason or offline.failure_reason,
             provenance=provenance,
             native_metrics={
@@ -404,6 +420,10 @@ class EmbodiedAgent:
                 "world_clock_inference_wait_s": (
                     round(world_clock.total_inference_wait_s, 4) if world_clock is not None else 0.0
                 ),
+                "cloud_wall_s": round(cloud_wall_s, 4),
+                "edge_wall_s": round(edge_wall_s, 4),
+                "planner_edge_requests": planner_edge_requests,
+                "provider_version": getattr(self._planner, "provider_version", None),
             },
             trace_path=trace_path_str,
         )

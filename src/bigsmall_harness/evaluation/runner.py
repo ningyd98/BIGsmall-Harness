@@ -92,7 +92,21 @@ class AgentPresetConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     agent_id: str = Field(min_length=1)
-    planner_kind: Literal["hold", "scripted_pick_place", "openai_compat"] = "hold"
+    planner_kind: Literal["hold", "scripted_pick_place", "openai_compat", "generalized_scene"] = (
+        "hold"
+    )
+    method: str = "M7_zs_full"
+    use_cloud: bool = True
+    cloud_policy: Literal["first", "every_turn", "periodic", "event"] = "first"
+    cloud_period_s: float = Field(default=5.0, gt=0.0)
+    force_plan: str | None = None
+    cloud_model: str = "gpt-6.2-sol"
+    cloud_base_url: str = "https://api.openai.com/v1"
+    cloud_api_key_env: str = "OPENAI_API_KEY"
+    edge_backend: str = "rules"
+    edge_model: str = "qwen3-vl-candidate:4b-instruct"
+    edge_base_url: str = "http://127.0.0.1:11434/v1"
+    edge_api_key_env: str = "OLLAMA_API_KEY"
     model: str = "offline"
     base_url: str = "http://127.0.0.1:11434/v1"
     api_key_env: str = "OPENAI_API_KEY"
@@ -176,6 +190,23 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
         return HoldPlanner(hold_steps=min(2, preset.max_turns))
     if preset.planner_kind == "scripted_pick_place":
         return ScriptedPickPlacePlanner()
+    if preset.planner_kind == "generalized_scene":
+        from bigsmall_harness.runtime.generalized_planner import MethodScenePlanner
+
+        return MethodScenePlanner(
+            method=preset.method,
+            use_cloud=preset.use_cloud,
+            cloud_policy=preset.cloud_policy,
+            cloud_period_s=preset.cloud_period_s,
+            force_plan=preset.force_plan,
+            cloud_model=preset.cloud_model,
+            cloud_base_url=preset.cloud_base_url,
+            cloud_api_key_env=preset.cloud_api_key_env,
+            edge_backend=preset.edge_backend,
+            edge_model=preset.edge_model,
+            edge_base_url=preset.edge_base_url,
+            edge_api_key_env=preset.edge_api_key_env,
+        )
     return OpenAICompatPlanner(
         model=preset.model,
         base_url=preset.base_url,
