@@ -1,0 +1,272 @@
+"""Studio 的本地 REST、WebSocket 和单页应用静态服务。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from bigsmall_harness.app import EmbodiedApp, HitlDecision, StudioEvent
+from bigsmall_harness.app.events import read_session_events
+from bigsmall_harness.app.runtime import JogGripper
+from bigsmall_harness.studio.session_io import export_session_html, export_session_rerun
+
+
+class _RequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class MissionRequest(_RequestModel):
+    instruction: str = Field(min_length=1, max_length=4096)
+    preempt: bool = False
+
+
+class SkillRequest(_RequestModel):
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class EstopRequest(_RequestModel):
+    reason: str = Field(default="操作者触发急停", min_length=1, max_length=240)
+
+
+class ResetEstopRequest(_RequestModel):
+    operator_id: str = Field(min_length=1, max_length=100)
+
+
+class JogRequest(_RequestModel):
+    delta_pose: tuple[float, float, float]
+    gripper: JogGripper | None = None
+
+
+def _same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
+    return origin is None or origin == f"{scheme}://{host}"
+
+
+def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = None) -> FastAPI:
+    static = (static_dir or Path(__file__).with_name("static")).resolve()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(embodied_app.start)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(embodied_app.stop)
+
+    app = FastAPI(title="BIGsmall Web Studio", description="具身应用控制面", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def require_same_origin(request: Request, call_next: Any) -> Response:
+        if request.method == "POST" and not _same_origin(
+            request.headers.get("origin"), request.headers.get("host"), request.url.scheme
+        ):
+            return JSONResponse({"detail": "请从同源工作站提交操作"}, status_code=403)
+        response: Response = await call_next(request)
+        return response
+
+    @app.exception_handler(KeyError)
+    async def missing(_: Request, exc: Exception) -> Response:
+        return JSONResponse({"detail": f"未找到资源 {exc}"}, status_code=404)
+
+    @app.exception_handler(RuntimeError)
+    async def unavailable(_: Request, exc: Exception) -> Response:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(ValueError)
+    async def invalid(_: Request, exc: Exception) -> Response:
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError) -> Response:
+        fields = [".".join(map(str, error["loc"])) for error in exc.errors()]
+        return JSONResponse({"detail": f"请求参数格式无效（{', '.join(fields)}）"}, status_code=422)
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return embodied_app.driver.health().model_dump(mode="json")
+
+    @app.get("/api/state")
+    def state() -> dict[str, Any]:
+        return embodied_app.state()
+
+    @app.get("/api/camera/{camera_id}/latest.png")
+    def camera(camera_id: str) -> Response:
+        observation = embodied_app.sensors.latest()
+        if observation is not None:
+            for frame in observation.cameras:
+                if frame.camera_id == camera_id and frame.rgb_png_base64 is not None:
+                    png = base64.b64decode(frame.rgb_png_base64, validate=True)
+                    if png.startswith(b"\x89PNG\r\n\x1a\n"):
+                        return Response(
+                            png, media_type="image/png", headers={"Cache-Control": "no-store"}
+                        )
+        raise HTTPException(status_code=404, detail="此相机暂无在线 PNG 帧")
+
+    @app.post("/api/missions", status_code=202)
+    def submit(payload: MissionRequest) -> dict[str, Any]:
+        return embodied_app.submit_mission(payload.instruction, preempt=payload.preempt).model_dump(
+            mode="json"
+        )
+
+    @app.post("/api/missions/{mission_id}/{operation}")
+    def mission_operation(
+        mission_id: str, operation: Literal["pause", "resume", "cancel"]
+    ) -> dict[str, Any]:
+        manager = embodied_app.missions
+        action = {"pause": manager.pause, "resume": manager.resume, "cancel": manager.cancel}[
+            operation
+        ]
+        result = action(mission_id)
+        embodied_app.hitl.wake()
+        return result.model_dump(mode="json")
+
+    @app.post("/api/hitl/{request_id}/resolve")
+    def resolve_hitl(request_id: str, payload: HitlDecision) -> dict[str, Any]:
+        return embodied_app.hitl.resolve(request_id, payload).model_dump(mode="json")
+
+    @app.post("/api/estop")
+    def estop(payload: EstopRequest) -> dict[str, Any]:
+        embodied_app.trigger_estop(payload.reason)
+        return health()
+
+    @app.post("/api/estop/reset")
+    def reset_estop(payload: ResetEstopRequest) -> dict[str, Any]:
+        embodied_app.reset_estop(payload.operator_id)
+        return health()
+
+    @app.post("/api/jog")
+    def jog(payload: JogRequest) -> dict[str, Any]:
+        feedback = embodied_app.manual_jog(payload.delta_pose, payload.gripper)
+        return feedback.model_dump(mode="json", exclude={"observation"})
+
+    @app.get("/api/skills")
+    def skills() -> dict[str, Any]:
+        return {
+            "skills": [
+                asdict(embodied_app.skills.get(name).spec) for name in embodied_app.spec.skills
+            ]
+        }
+
+    @app.post("/api/skills/{skill_name}/invoke", status_code=202)
+    def invoke_skill(skill_name: str, payload: SkillRequest) -> dict[str, Any]:
+        return embodied_app.invoke_skill(skill_name, payload.inputs).model_dump(mode="json")
+
+    @app.get("/api/drivers")
+    def drivers() -> dict[str, Any]:
+        active = embodied_app.driver.capabilities()
+        return {
+            "drivers": [
+                active.model_dump(mode="json") if name == active.driver_id else {"driver_id": name}
+                for name in embodied_app.drivers.names()
+            ]
+        }
+
+    @app.get("/api/policies")
+    def policies() -> dict[str, Any]:
+        return {"policies": embodied_app.spec.policies}
+
+    def session_file(session_id: str) -> Path:
+        root = embodied_app.spec.session_root.resolve()
+        if len(session_id) != 32 or any(char not in "0123456789abcdef" for char in session_id):
+            raise KeyError(session_id)
+        path = (root / session_id / "events.jsonl").resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise KeyError(session_id)
+        return path
+
+    @app.get("/api/sessions")
+    def sessions() -> dict[str, Any]:
+        records = []
+        for path in embodied_app.spec.session_root.glob("*/events.jsonl"):
+            try:
+                info = session_file(path.parent.name).stat()
+            except KeyError:
+                continue
+            records.append(
+                {
+                    "session_id": path.parent.name,
+                    "modified_at_s": info.st_mtime,
+                    "active": path.parent.name == embodied_app.events.session_id,
+                }
+            )
+        return {
+            "sessions": sorted(records, key=lambda item: float(item["modified_at_s"]), reverse=True)
+        }
+
+    @app.get("/api/sessions/{session_id}/events")
+    def events(session_id: str) -> dict[str, Any]:
+        return {
+            "events": [
+                event.model_dump(mode="json")
+                for event in read_session_events(session_file(session_id))
+            ]
+        }
+
+    @app.post("/api/sessions/{session_id}/export-rerun")
+    def rerun(session_id: str) -> FileResponse:
+        path = session_file(session_id)
+        try:
+            result = export_session_rerun(path, path.parent / "exports" / "session.rrd")
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="请安装观测依赖后导出 Rerun 文件") from exc
+        return FileResponse(
+            result, filename=f"bigsmall-{session_id}.rrd", media_type="application/octet-stream"
+        )
+
+    @app.post("/api/sessions/{session_id}/export-html")
+    def export_html(session_id: str) -> FileResponse:
+        path = session_file(session_id)
+        result = export_session_html(path, path.parent / "exports" / "session.html")
+        return FileResponse(result, filename=f"bigsmall-{session_id}.html", media_type="text/html")
+
+    @app.websocket("/ws/events")
+    async def stream(socket: WebSocket, since: int | None = None) -> None:
+        scheme = "https" if socket.url.scheme == "wss" else "http"
+        if not _same_origin(socket.headers.get("origin"), socket.headers.get("host"), scheme):
+            await socket.close(1008)
+            return
+        await socket.accept()
+        bus = embodied_app.events
+        cursor = bus.sequence if since is None else min(max(since, 0), bus.sequence)
+        greeting = StudioEvent(session_id=bus.session_id, sequence=cursor, type="studio_connected")
+        await socket.send_json(greeting.model_dump(mode="json"))
+        try:
+            while True:
+                for event in await bus.async_since(cursor):
+                    await socket.send_json(event.model_dump(mode="json"))
+                    cursor = event.sequence
+                try:
+                    message = await asyncio.wait_for(socket.receive(), timeout=0.05)
+                    if message.get("type") == "websocket.disconnect":
+                        break
+                except TimeoutError:
+                    pass
+        except WebSocketDisconnect:
+            return
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str) -> FileResponse:
+        if path.startswith(("api/", "ws/")):
+            raise HTTPException(status_code=404, detail="此接口不存在")
+        requested = (static / path).resolve()
+        if not requested.is_relative_to(static):
+            raise HTTPException(status_code=404, detail="此文件不存在")
+        if requested.is_file():
+            return FileResponse(requested)
+        if path.startswith("assets/"):
+            raise HTTPException(status_code=404, detail="此静态资源不存在")
+        index = static / "index.html"
+        if not index.is_file():
+            raise HTTPException(status_code=503, detail="请在 studio-web 构建前端后重试")
+        return FileResponse(index)
+
+    return app

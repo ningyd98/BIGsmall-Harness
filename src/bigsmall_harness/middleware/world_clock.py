@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Protocol
 
 from bigsmall_harness.core.clock import (
     ClockDomain,
@@ -16,8 +17,11 @@ from bigsmall_harness.middleware.base import (
     HarnessMiddleware,
     MiddlewareDecision,
 )
-from bigsmall_harness.protocols.transport import BenchmarkClient
-from bigsmall_harness.schemas import ObservationPayload
+from bigsmall_harness.schemas import ObservationPayload, StepFeedback
+
+
+class HoldTransport(Protocol):
+    def hold(self, episode_id: str, duration_s: float) -> StepFeedback: ...
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,7 @@ class WorldClockMiddleware(HarnessMiddleware):
 
     def advance_for_remote_call(
         self,
-        client: BenchmarkClient,
+        client: HoldTransport,
         *,
         episode_id: str,
         sent_bytes: int,

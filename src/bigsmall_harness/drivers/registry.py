@@ -46,7 +46,9 @@ def _compat_driver(
     benchmark = _BENCHMARKS[name]
     entry = BUILTIN_BENCHMARKS[benchmark]
     default_transport = "subprocess" if name == "isaac_franka" else entry.default_transport
-    kwargs = adapter_kwargs or {}
+    kwargs = dict(adapter_kwargs or {})
+    if name == "fake_arm":
+        kwargs.setdefault("render_camera", True)
     source: EnvAdapter | SubprocessBenchmarkHost
     if (transport or default_transport) == "subprocess":
         root = repo_root or default_repo_root()

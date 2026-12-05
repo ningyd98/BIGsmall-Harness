@@ -29,9 +29,9 @@ def export_trajectory_rerun(
     if result_json is not None and result_json.is_file():
         summary = json.loads(result_json.read_text(encoding="utf-8"))
 
-    rec_name = (
-        f"bigsmall_harness/{summary.get('benchmark', 'episode')}/{summary.get('case_id', 'trace')}"
-    )
+    benchmark = str(summary.get("benchmark", "episode")).replace("/", "-")
+    case_id = str(summary.get("case_id", "trace")).replace("/", "-")
+    rec_name = f"bigsmall-harness-{benchmark}-{case_id}"
     rr.init(rec_name)
     rr.save(str(output_rrd))
 

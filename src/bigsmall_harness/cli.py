@@ -166,6 +166,9 @@ def _build_parser() -> argparse.ArgumentParser:
     safe_sub.add_parser("verify-shield", help="verify SafetyShield limits and LOCKED gate")
     safe_sub.add_parser("status", help="report hardware safety gate status")
 
+    from bigsmall_harness.app.cli import register_commands
+
+    register_commands(sub)
     return parser
 
 
@@ -387,6 +390,8 @@ def _handle_dev(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from bigsmall_harness.app.cli import COMMANDS, handle_command
+
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
@@ -404,6 +409,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             status = verify_safety_shield_status()
             _emit_json(status)
             return 0 if status["ok"] else 1
+        if args.command in COMMANDS:
+            return handle_command(args)
     except Exception as exc:  # noqa: BLE001
         print(f"bigsmall-harness {args.command}: {exc}", file=sys.stderr)
         return 1

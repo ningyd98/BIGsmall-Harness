@@ -1,0 +1,301 @@
+"""Compose proprioception and optional asynchronous scene estimates."""
+
+from __future__ import annotations
+
+import math
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from threading import Lock
+from types import TracebackType
+from typing import Annotated, Any, Self
+
+from pydantic import BaseModel, Field, StrictBool, StrictInt
+
+from bigsmall_harness.core.clock import ClockDomain
+from bigsmall_harness.models import ModelGateway, ModelUnavailableError
+from bigsmall_harness.perception.models import EntityState, SceneGraph, WorldState
+from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
+
+Vec3 = tuple[float, float, float]
+FrameKey = tuple[str, ClockDomain, str, float, str]
+_ZERO_VELOCITY: Vec3 = (0.0, 0.0, 0.0)
+
+
+def _frame_key(observation: ObservationPayload) -> FrameKey:
+    timestamp_s = (
+        observation.sim_time_s
+        if observation.clock_domain == "SIM_TIME_V1"
+        else observation.wall_time_s
+    )
+    return (
+        observation.episode_id,
+        observation.clock_domain,
+        observation.calibration_version,
+        timestamp_s,
+        observation.observation_id,
+    )
+
+
+def _vision_valid(observation: ObservationPayload) -> bool:
+    return observation.sensor_status == "VALID" and observation.identity_status == "CONFIRMED"
+
+
+def _finite_coordinates(raw: Any, dimensions: int) -> tuple[float, ...] | None:
+    if not isinstance(raw, (tuple, list)) or len(raw) != dimensions:
+        return None
+    if any(type(value) not in {int, float} or not math.isfinite(value) for value in raw):
+        return None
+    return tuple(float(value) for value in raw)
+
+
+class PerceptionNode(ABC):
+    @abstractmethod
+    def process(self, observation: ObservationPayload, state: WorldState) -> WorldState:
+        """Return the next state estimate for this observation."""
+
+
+class ProprioStateNode(PerceptionNode):
+    def process(self, observation: ObservationPayload, state: WorldState) -> WorldState:
+        proprio = {
+            **state.proprio,
+            "tcp_pose": observation.tcp_pose,
+            "gripper_open": observation.gripper_open,
+            "estop_engaged": observation.estop_engaged,
+        }
+        predicates = {
+            **state.predicates,
+            **observation.active_effects,
+            "gripper_open": observation.gripper_open,
+            "gripper_closed": not observation.gripper_open,
+            "estop_engaged": observation.estop_engaged,
+            "target_visible": False,
+        }
+        entities = dict(state.entities)
+        if _vision_valid(observation):
+            center = _finite_coordinates(observation.metadata.get("online_target_center_m"), 3)
+            xy = _finite_coordinates(observation.metadata.get("estimated_target_xy"), 2)
+            if xy is not None:
+                proprio["estimated_target_xy"] = xy
+            if center is not None or xy is not None:
+                position = (center[0], center[1], center[2]) if center is not None else None
+                entities["target"] = EntityState(
+                    entity_id="target",
+                    label="目标物体",
+                    position_m=position,
+                    position_uncertainty_m=state.geometric_error_bound_m,
+                    confidence=1.0,
+                    observed_at_s=state.timestamp_s,
+                    source_camera="overhead_rgbd",
+                )
+                predicates["target_visible"] = True
+        return state.model_copy(
+            update={
+                "entities": entities,
+                "predicates": predicates,
+                "proprio": proprio,
+            }
+        )
+
+
+@dataclass(frozen=True)
+class _FrameMotion:
+    key: FrameKey
+    positions: dict[str, tuple[float, ...]]
+    velocities: dict[str, Vec3]
+
+
+class PerceptionPipeline:
+    def __init__(
+        self,
+        nodes: Sequence[PerceptionNode] | None = None,
+        *,
+        default_geometric_error_m: float = 0.0021,
+        default_motion_bound_m_s: float = 0.0,
+    ) -> None:
+        for bound in (default_geometric_error_m, default_motion_bound_m_s):
+            if not math.isfinite(bound) or bound < 0.0:
+                raise ValueError("perception bounds must be finite and nonnegative")
+        self._nodes = (ProprioStateNode(),) if nodes is None else tuple(nodes)
+        self._geometric_error_m = default_geometric_error_m
+        self._motion_bound_m_s = default_motion_bound_m_s
+        self._last_frame: _FrameMotion | None = None
+        self._lock = Lock()
+
+    def process(self, observation: ObservationPayload) -> WorldState:
+        key = _frame_key(observation)
+        state = WorldState(
+            state_id=f"world:{observation.episode_id}:{observation.observation_id}",
+            clock_domain=observation.clock_domain,
+            timestamp_s=key[3],
+            observation_id=observation.observation_id,
+            geometric_error_bound_m=self._geometric_error_m,
+            motion_bound_m_s=self._motion_bound_m_s,
+        )
+        with self._lock:
+            for node in self._nodes:
+                state = node.process(observation, state)
+            return self._with_bounds(state, key)
+
+    def _with_bounds(self, state: WorldState, key: FrameKey) -> WorldState:
+        positions: dict[str, tuple[float, ...]] = {
+            name: entity.position_m
+            for name, entity in state.entities.items()
+            if entity.position_m is not None
+        }
+        xy = state.proprio.get("estimated_target_xy")
+        if xy is not None and "target" in state.entities and "target" not in positions:
+            positions["target"] = xy
+
+        velocities: dict[str, Vec3] = {}
+        previous = self._last_frame
+        if previous is not None and previous.key[:3] == key[:3]:
+            if previous.key == key:
+                velocities = previous.velocities
+            elif (dt_s := key[3] - previous.key[3]) > 0:
+                for name, position in positions.items():
+                    old = previous.positions.get(name)
+                    if old is not None and len(old) == len(position):
+                        dx = (position[0] - old[0]) / dt_s
+                        dy = (position[1] - old[1]) / dt_s
+                        dz = (position[2] - old[2]) / dt_s if len(position) == 3 else 0.0
+                        velocities[name] = (dx, dy, dz)
+        if previous is None or previous.key[:3] != key[:3] or key[3] >= previous.key[3]:
+            self._last_frame = _FrameMotion(key, positions, velocities)
+
+        entities = {}
+        geometric_error_m = max(state.geometric_error_bound_m, self._geometric_error_m)
+        motion_bound_m_s = max(state.motion_bound_m_s, self._motion_bound_m_s)
+        for name, entity in state.entities.items():
+            velocity = velocities.get(name, _ZERO_VELOCITY)
+            explicit_speed = math.hypot(*entity.velocity_m_s)
+            speed = math.hypot(*velocity)
+            if speed > explicit_speed:
+                entity = entity.model_copy(update={"velocity_m_s": velocity})
+            entities[name] = entity
+            if name in positions:
+                geometric_error_m = max(geometric_error_m, entity.position_uncertainty_m)
+            motion_bound_m_s = max(motion_bound_m_s, speed, explicit_speed)
+        return state.model_copy(
+            update={
+                "entities": entities,
+                "geometric_error_bound_m": geometric_error_m,
+                "motion_bound_m_s": motion_bound_m_s,
+            }
+        )
+
+
+class _VisualEntity(BaseModel):
+    entity_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    bbox_2d: tuple[StrictInt, StrictInt, StrictInt, StrictInt] | None = None
+    confidence: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+
+
+class _VisualScene(BaseModel):
+    entities: Annotated[list[_VisualEntity], Field(max_length=128)] = Field(default_factory=list)
+    predicates: dict[str, StrictBool] = Field(default_factory=dict)
+
+
+class EdgeVLMSceneNode(PerceptionNode):
+    """Ask an edge VLM in the background and merge results for the matching camera frame."""
+
+    def __init__(self, gateway: ModelGateway, *, retry_interval_s: float = 1.0) -> None:
+        if not math.isfinite(retry_interval_s) or retry_interval_s < 0:
+            raise ValueError("retry_interval_s must be finite and nonnegative")
+        self._gateway = gateway
+        self._retry_interval_s = retry_interval_s
+        self._retry_after_s = 0.0
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="edge-vlm-scene")
+        self._pending: tuple[FrameKey, Future[SceneGraph]] | None = None
+        self._last_result: tuple[FrameKey, SceneGraph] | None = None
+        self._closed = False
+        self._lock = Lock()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close(wait=True)
+
+    def close(self, *, wait: bool = False) -> None:
+        with self._lock:
+            self._closed = True
+        self._executor.shutdown(wait=wait)
+
+    def process(self, observation: ObservationPayload, state: WorldState) -> WorldState:
+        camera = next((frame for frame in observation.cameras if frame.rgb_png_base64), None)
+        if camera is None or not _vision_valid(observation):
+            return state
+        key = _frame_key(observation)
+        with self._lock:
+            if self._pending is not None:
+                frame_key, future = self._pending
+                if future.done():
+                    self._pending = None
+                    try:
+                        self._last_result = (frame_key, future.result())
+                    except (ModelUnavailableError, ValueError):
+                        self._retry_after_s = time.monotonic() + self._retry_interval_s
+            if self._last_result is not None and self._last_result[0] == key:
+                scene = self._last_result[1]
+                return state.model_copy(
+                    update={
+                        "entities": {**scene.entities, **state.entities},
+                        "predicates": {**scene.predicates, **state.predicates},
+                    }
+                )
+            if (
+                not self._closed
+                and self._pending is None
+                and time.monotonic() >= self._retry_after_s
+            ):
+                self._pending = (
+                    key,
+                    self._executor.submit(self._describe, camera, state.timestamp_s),
+                )
+        return state
+
+    def _describe(self, camera: CameraFramePayload, timestamp_s: float) -> SceneGraph:
+        prompt = (
+            "Describe visible objects and scene predicates. Return only JSON with "
+            'entities (array of {"entity_id": str, "label": str, "bbox_2d": '
+            '[x_min, y_min, x_max, y_max] in pixels or null, "confidence": 0..1}) and '
+            "predicates (object of named booleans). Include only visually observable facts."
+        )
+        response = self._gateway.complete_edge(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/png;base64,{camera.rgb_png_base64}",
+                            },
+                        },
+                    ],
+                }
+            ]
+        )
+        result = _VisualScene.model_validate_json(response.text)
+        entities = {}
+        for entity in result.entities:
+            if entity.bbox_2d is not None:
+                left, top, right, bottom = entity.bbox_2d
+                if not (0 <= left < right <= camera.width and 0 <= top < bottom <= camera.height):
+                    continue
+            entities[entity.entity_id] = EntityState(
+                **entity.model_dump(),
+                observed_at_s=timestamp_s,
+                source_camera=camera.camera_id,
+            )
+        return SceneGraph(entities=entities, predicates=result.predicates)

@@ -27,12 +27,20 @@ dev = [
 observability = [
     "rerun-sdk>=0.35",
 ]
+studio = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "websockets>=13",
+]
 
 [project.scripts]
 bigsmall-harness = "bigsmall_harness.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"bigsmall_harness.studio" = ["static/index.html", "static/assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

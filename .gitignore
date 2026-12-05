@@ -9,3 +9,5 @@ results/
 artifacts/
 *.egg-info/
 .DS_Store
+node_modules/
+sessions/

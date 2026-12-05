@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import math
 from datetime import timedelta
+
+from PIL import Image, ImageDraw
 
 from bigsmall_harness.core.clock import SIM_EPOCH_UTC
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
@@ -12,6 +16,7 @@ from bigsmall_harness.schemas import (
     ActionPayload,
     BenchmarkManifestV1,
     BenchmarkTaskSpec,
+    CameraFramePayload,
     CapabilitiesSpec,
     ObservationPayload,
     StepFeedback,
@@ -21,9 +26,16 @@ from bigsmall_harness.schemas import (
 class FakeManipulationAdapter(EnvAdapter):
     """Offline physics-free test double with world-clock drift and safety bounds."""
 
-    def __init__(self, *, target_drift_m_s: float = 0.0, slip_on_first_grasp: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        target_drift_m_s: float = 0.0,
+        slip_on_first_grasp: bool = False,
+        render_camera: bool = False,
+    ) -> None:
         self._drift = target_drift_m_s
         self._slip_on_first_grasp = slip_on_first_grasp
+        self._render_camera = render_camera
         self._episode_id = "uninitialized"
         self._task_id = "fake_pick_place"
         self._seed = 0
@@ -94,7 +106,7 @@ class FakeManipulationAdapter(EnvAdapter):
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def observe(self) -> ObservationPayload:
-        return ObservationPayload(
+        observation = ObservationPayload(
             observation_id=f"{self._episode_id}-obs-{self._step_index:04d}",
             episode_id=self._episode_id,
             step_index=self._step_index,
@@ -112,6 +124,46 @@ class FakeManipulationAdapter(EnvAdapter):
             metadata={
                 "estimated_target_xy": [round(self._target[0], 4), round(self._target[1], 4)]
             },
+        )
+        if self._render_camera:
+            observation = observation.model_copy(
+                update={
+                    "cameras": (self._render_overhead(observation),),
+                }
+            )
+        return observation
+
+    @staticmethod
+    def _render_overhead(observation: ObservationPayload) -> CameraFramePayload:
+        width, height = 640, 400
+        image = Image.new("RGB", (width, height), "#111923")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((26, 26, 613, 374), fill="#23303d", outline="#506275", width=2)
+        for x in range(44, 613, 40):
+            draw.line((x, 27, x, 373), fill="#354454")
+        for y in range(40, 374, 40):
+            draw.line((27, y, 612, y), fill="#354454")
+
+        def project(x: float, y: float) -> tuple[int, int]:
+            return round(26 + (x - 0.1) * 587 / 0.7), round(200 - y * 348)
+
+        tx, ty = project(*observation.metadata["estimated_target_xy"])
+        draw.rectangle((tx - 12, ty - 12, tx + 12, ty + 12), fill="#eeb763", outline="#ffe3ab")
+        x, y = project(*observation.tcp_pose[:2])
+        draw.ellipse((x - 14, y - 14, x + 14, y + 14), outline="#73d9df", width=3)
+        draw.line((x - 6, y, x + 6, y), fill="#73d9df", width=2)
+        draw.line((x, y - 6, x, y + 6), fill="#73d9df", width=2)
+        spacing = 9 if observation.gripper_open else 4
+        for offset in (-spacing, spacing):
+            draw.line((x + offset, y + 15, x + offset, y + 22), fill="#73d9df", width=2)
+        encoded = io.BytesIO()
+        image.save(encoded, format="PNG")
+        return CameraFramePayload(
+            camera_id="overhead_rgbd",
+            width=width,
+            height=height,
+            rgb_png_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+            calibration_version=observation.calibration_version,
         )
 
     def _advance_world(self, dt_s: float) -> int:
