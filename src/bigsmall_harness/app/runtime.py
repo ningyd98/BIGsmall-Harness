@@ -6,13 +6,14 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterable
-from dataclasses import asdict
+from copy import deepcopy
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
+from time import monotonic
 from typing import Any, Literal, cast
 from uuid import uuid4
-
-from pydantic import TypeAdapter
 
 from bigsmall_harness.app.control import ActionController
 from bigsmall_harness.app.events import EventBus
@@ -24,17 +25,21 @@ from bigsmall_harness.app.mission import (
     MissionResult,
 )
 from bigsmall_harness.app.policy_runtime import PolicyRuntime
-from bigsmall_harness.app.spec import AppSpec
+from bigsmall_harness.app.spec import AppSpec, PlanningMode
 from bigsmall_harness.core.safety import (
     HardwareUnlockToken,
     SafetyLimits,
     StagePromotionValidator,
     get_safety_limits,
 )
-from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver
+from bigsmall_harness.core.sim_faults import (
+    SimulationFaultUpdate,
+    SimulationReset,
+)
+from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver, EnvAdapterDriver
 from bigsmall_harness.drivers.hardware import BaseHardwareDriver
 from bigsmall_harness.icl import make_icl_tools, verify_package
-from bigsmall_harness.models import ModelGateway
+from bigsmall_harness.models import ModelGateway, ModelResponse, ModelTier, ModelUnavailableError
 from bigsmall_harness.perception import (
     EdgeVLMSceneNode,
     PerceptionNode,
@@ -43,21 +48,49 @@ from bigsmall_harness.perception import (
     SensorBus,
 )
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload, StepFeedback
-from bigsmall_harness.skills import SkillContext, SkillDAGExecutor, SkillRegistry, SkillStep, skill
+from bigsmall_harness.skills import (
+    SkillContext,
+    SkillDAGExecutor,
+    SkillRegistry,
+    SkillSpec,
+    SkillStep,
+    skill,
+)
 from bigsmall_harness.skills.base import SkillImplementation
 from bigsmall_harness.tools import SafeCodeSandbox, Toolkit
 
 type JogGripper = Literal["open", "close"]
-_DAG = TypeAdapter(tuple[SkillStep, ...])
+type PlannerSource = Literal["cloud_llm", "edge_llm", "route_fallback", "direct_skill"]
+_PLANNING_MODES = frozenset({"llm_first", "edge_only", "routes_first", "routes_only"})
+_SIMULATION_ONLY = "故障注入仅允许在 simulation 阶段使用"
 
 
-@skill(name="observe_workspace", description="刷新工作区在线观测")
+@dataclass(frozen=True)
+class MissionPlan:
+    steps: tuple[SkillStep, ...]
+    planner_source: PlannerSource
+    model_name: str | None = None
+    reasoning_summary: str = ""
+    latency_ms: float = 0.0
+    tokens: int = 0
+    repair_attempts: int = 0
+
+
+@skill(
+    name="observe_workspace",
+    description="刷新工作区在线观测",
+    input_schema={"type": "object", "additionalProperties": False},
+)
 def _observe(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
     del context, inputs
     return (ActionPayload(action_id=uuid4().hex, kind="observe"),)
 
 
-@skill(name="hold_position", description="短暂保持当前末端姿态")
+@skill(
+    name="hold_position",
+    description="短暂保持当前末端姿态",
+    input_schema={"type": "object", "additionalProperties": False},
+)
 def _hold(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
     del context, inputs
     return (ActionPayload(action_id=uuid4().hex, kind="hold", hold_duration_s=0.1),)
@@ -126,15 +159,26 @@ class EmbodiedApp:
         self.hitl = HitlGate(self.events, timeout_s=spec.hitl.timeout_s)
         self.missions = MissionManager(self.events, self._execute_mission)
         self._lock = RLock()
+        self._planning_lock = Lock()
+        self._planning_mode = spec.planning_mode
         self._motion: ActionController | None = None
+        self._simulation_seed = config.seed
+        self._fault_history: list[dict[str, Any]] = []
+        self._fault_sequence = 0
         self._toolkit = Toolkit()
         self._sandbox = SafeCodeSandbox()
         self.icl: dict[str, Any] | None = None
+        self._icl_summary: dict[str, Any] | None = None
         if spec.icl_package_dir is not None:
             package = verify_package(spec.icl_package_dir)
             self.icl = {
                 "package_id": package.package_id,
                 "manifest_sha256": package.manifest_sha256,
+            }
+            self._icl_summary = {
+                **self.icl,
+                "file_count": len(package.files),
+                "memory_topics": [title[:100] for title, _ in package.exports.memory[:8]],
             }
             for tool in make_icl_tools(spec.icl_package_dir):
                 self._toolkit.add_tool(tool)
@@ -151,6 +195,20 @@ class EmbodiedApp:
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         self.events.publish(event_type, payload)
+
+    @property
+    def planning_mode(self) -> PlanningMode:
+        with self._planning_lock:
+            return self._planning_mode
+
+    def set_planning_mode(self, mode: PlanningMode) -> PlanningMode:
+        if mode not in _PLANNING_MODES:
+            raise ValueError("规划模式无效")
+        with self._planning_lock:
+            if self._planning_mode != mode:
+                self._planning_mode = mode
+                self.events.publish("planner_mode_changed", {"planning_mode": mode})
+            return self._planning_mode
 
     def start(self) -> None:
         with self._lock:
@@ -242,75 +300,254 @@ class EmbodiedApp:
         mission = self.submit_mission(instruction)
         return self.missions.wait(mission.mission_id, timeout_s)
 
-    def _plan(self, record: MissionRecord, control: MissionControl) -> tuple[SkillStep, ...]:
-        if record.skill_name is not None:
-            return (SkillStep("debug", record.skill_name, record.inputs),)
+    def require_simulation(self, operation: str) -> None:
+        if (
+            self.spec.stage == "simulation"
+            and self.driver.health().stage == "simulation"
+            and self.driver.capabilities().is_simulated
+        ):
+            return
+        self.events.publish(
+            "sim_operation_blocked", {"operation": operation, "stage": self.spec.stage}
+        )
+        raise PermissionError(_SIMULATION_ONLY)
+
+    def _simulation_faults(self, motion: ActionController) -> dict[str, Any]:
+        return {**motion.clock.network_settings(), "history": deepcopy(self._fault_history)}
+
+    def simulation_faults(self) -> dict[str, Any]:
+        self.require_simulation("read_faults")
+        motion = self.motion
+        with motion.simulator_operation():
+            return self._simulation_faults(motion)
+
+    def apply_simulation_faults(self, payload: object) -> dict[str, Any]:
+        self.require_simulation("apply_faults")
+        update = SimulationFaultUpdate.from_payload(payload)
+        motion = self.motion
+        with motion.simulator_operation():
+            self.require_simulation("apply_faults")
+            if update.fault_type is not None:
+                try:
+                    result = self.driver.query(
+                        "inject_fault",
+                        {"fault_type": update.fault_type, "parameters": update.parameters},
+                    )
+                except KeyError as exc:
+                    raise ValueError("当前仿真驱动不支持此故障") from exc
+                except RuntimeError as exc:
+                    raise RuntimeError("仿真驱动未能注入故障") from exc
+                if result.get("applied") is not True:
+                    raise RuntimeError("仿真驱动未确认故障已注入")
+            motion.clock.configure_network(
+                rtt_ms=update.network_rtt_ms,
+                loss_rate=update.network_loss_rate,
+                pause=update.pause_world_during_thinking,
+            )
+            self._fault_sequence += 1
+            observation = self.sensors.latest()
+            entry = {
+                **motion.clock.network_settings(),
+                "fault_type": update.fault_type,
+                "parameters": update.parameters,
+                "sequence": self._fault_sequence,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "sim_time_s": observation.sim_time_s if observation is not None else None,
+            }
+            self._fault_history.append(entry)
+            self.events.publish("fault_injected", entry)
+            if update.fault_type in {"CAMERA_NOISE", "CLEAR_CAMERA_NOISE"}:
+                motion.observe(phase="sensor_changed")
+            return self._simulation_faults(motion)
+
+    def reset_simulation(self, payload: object) -> dict[str, Any]:
+        self.require_simulation("reset_scene")
+        request = SimulationReset.from_payload(payload)
+        motion = self.motion
+        with (
+            self.missions.manual_operation(operation="重置仿真场景", require_idle_queue=True),
+            motion.simulator_operation(),
+        ):
+            self.require_simulation("reset_scene")
+            seed = self._simulation_seed + 1 if request.seed is None else request.seed
+            try:
+                response = self.driver.query("reset_scene", {"seed": seed})
+            except KeyError as exc:
+                raise ValueError("当前仿真驱动不支持重置场景") from exc
+            except RuntimeError as exc:
+                raise RuntimeError("仿真驱动未能重置场景") from exc
+            observation = ObservationPayload.model_validate(response.get("observation"))
+            self._simulation_seed = seed
+            self._fault_history.clear()
+            result = {"seed": seed, "frame_seq": motion.reset_scene_observation(observation, seed)}
+            self.events.publish("scene_reset", result)
+            return result
+
+    def _route(self, instruction: str) -> tuple[SkillStep, ...] | None:
+        text = instruction.casefold()
         for route in self.spec.mission_routes:
-            if any(
-                keyword and keyword.casefold() in record.instruction.casefold()
-                for keyword in route.keywords
-            ):
+            if any(keyword and keyword.casefold() in text for keyword in route.keywords):
                 return route.steps
         for words, name in (
             ("保持|等待|hold", "hold_position"),
             ("观察|扫描|刷新|observe", "observe_workspace"),
         ):
-            if name in self.spec.skills and any(
-                word in record.instruction.casefold() for word in words.split("|")
-            ):
+            if name in self.spec.skills and any(word in text for word in words.split("|")):
                 return (SkillStep("offline", name),)
-        if not self.spec.models:
-            raise ValueError("没有适用的离线技能，请使用应用声明的任务指令或配置语言模型")
-        schedule = self.motion.metrics()["scheduler"]
-        if schedule["tokens"] >= schedule["max_tokens"]:
-            raise RuntimeError("模型 Token 预算已用尽")
-        catalog = [asdict(item) for item in self.skills.list() if item.name in self.spec.skills]
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": (
-                    "仅输出 JSON 数组，每项包含 step_id、skill_name、inputs、depends_on。"
-                    "仅可用注册技能。"
-                ),
-            },
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {"instruction": record.instruction, "skills": catalog}, ensure_ascii=False
-                ),
-            },
-        ]
-        complete = (
-            self.models.complete_edge
-            if schedule["cloud_calls"] >= schedule["max_cloud_calls"]
-            else self.models.complete
+        return None
+
+    def skill_specs(self) -> tuple[SkillSpec, ...]:
+        driver_id = self.driver.capabilities().driver_id
+        specs = [self.skills.get(name).spec for name in self.spec.skills]
+        return tuple(
+            replace(spec, input_schema=spec.input_schema_overrides[driver_id])
+            if driver_id in spec.input_schema_overrides
+            else spec
+            for spec in specs
         )
-        response = complete(messages)
-        self.motion.account_model(
-            control,
-            tier=response.tier,
-            tokens=response.tokens,
-            latency_ms=response.latency_ms,
-            sent_bytes=len(json.dumps(messages, ensure_ascii=False).encode()),
-            received_bytes=len(response.text.encode()),
+
+    def _plan(self, record: MissionRecord, control: MissionControl) -> MissionPlan:
+        if record.skill_name is not None:
+            return MissionPlan(
+                (SkillStep("debug", record.skill_name, record.inputs),), "direct_skill"
+            )
+        route = self._route(record.instruction)
+        mode = self.planning_mode
+        if route is not None and mode in ("routes_first", "routes_only"):
+            return MissionPlan(
+                route, "route_fallback", reasoning_summary="使用应用声明的任务路由。"
+            )
+        if mode == "routes_only":
+            raise ValueError("当前为仅规则模式，指令未匹配应用声明的任务路由")
+
+        from bigsmall_harness.app.planner import NaturalLanguageDAGPlanner, PlanValidationError
+
+        edge_configured = any(
+            profile.tier == "edge" and profile.provider != "offline" for profile in self.spec.models
         )
-        steps = _DAG.validate_json(response.text)
-        if not steps or len(steps) > 32:
-            raise ValueError("模型返回的任务 DAG 步数无效")
-        return steps
+        last_tier: ModelTier | None = None
+        calls = spent_tokens = 0
+        model_ms = 0.0
+
+        def request(
+            messages: list[dict[str, Any]], camera_content: dict[str, Any] | None
+        ) -> ModelResponse:
+            nonlocal last_tier, calls, spent_tokens, model_ms
+            control.checkpoint()
+            schedule = self.motion.metrics()["scheduler"]
+            if schedule["tokens"] >= schedule["max_tokens"]:
+                raise ModelUnavailableError("模型 Token 预算已用尽")
+            use_edge = (
+                mode == "edge_only"
+                or schedule["cloud_calls"] >= schedule["max_cloud_calls"]
+                or last_tier == "edge"
+                or (mode == "llm_first" and last_tier == "cloud" and edge_configured)
+            )
+            calls += 1
+            started = monotonic()
+            try:
+                response = (
+                    self.models.complete_edge(
+                        messages, camera_content=camera_content, update_tier=True
+                    )
+                    if use_edge
+                    else self.models.complete(messages, camera_content=camera_content)
+                )
+            finally:
+                model_ms += (monotonic() - started) * 1000
+            last_tier = response.tier
+            spent_tokens += response.tokens
+            control.checkpoint()
+            sent_bytes = len(json.dumps(messages, ensure_ascii=False).encode())
+            if camera_content is not None and any(
+                profile.tier == response.tier
+                and profile.model == response.model
+                and profile.supports_vision
+                for profile in self.spec.models
+            ):
+                sent_bytes += len(json.dumps(camera_content).encode())
+            self.motion.account_model(
+                control,
+                tier=response.tier,
+                tokens=response.tokens,
+                latency_ms=response.latency_ms,
+                sent_bytes=sent_bytes,
+                received_bytes=len(response.text.encode()),
+            )
+            control.checkpoint()
+            return response
+
+        try:
+            if not self.spec.models:
+                raise ModelUnavailableError("应用未配置规划模型")
+            observation, world = self.motion.observe(record.mission_id)
+            planner = NaturalLanguageDAGPlanner(
+                self.skill_specs(), allow_legacy_array=mode == "routes_first"
+            )
+            attach_camera = self.spec.attach_camera_frame and any(
+                profile.supports_vision for profile in self.spec.models
+            )
+            plan = planner.plan(
+                record.instruction,
+                world,
+                request,
+                icl_summary=self._icl_summary,
+                observation=observation if attach_camera else None,
+            )
+        except (ModelUnavailableError, PlanValidationError) as exc:
+            if route is None or not self.spec.allow_route_fallback:
+                raise ValueError(
+                    f"无法完成模型规划。{exc}。请检查模型连接或使用应用声明的任务指令"
+                ) from exc
+            repairs = (
+                exc.repair_attempts if isinstance(exc, PlanValidationError) else max(0, calls - 1)
+            )
+            self.events.publish(
+                "planner_fallback",
+                {
+                    "planning_mode": mode,
+                    "reason": str(exc),
+                    "repair_attempts": repairs,
+                    "latency_ms": model_ms,
+                    "tokens": spent_tokens,
+                },
+                mission_id=record.mission_id,
+            )
+            return MissionPlan(
+                route,
+                "route_fallback",
+                reasoning_summary="模型规划不可用，使用匹配的任务路由。",
+                latency_ms=model_ms,
+                tokens=spent_tokens,
+                repair_attempts=repairs,
+            )
+        return MissionPlan(
+            plan.steps,
+            "cloud_llm" if plan.tier == "cloud" else "edge_llm",
+            model_name=plan.model_name,
+            reasoning_summary=plan.reasoning_summary,
+            latency_ms=model_ms,
+            tokens=plan.tokens,
+            repair_attempts=plan.repair_attempts,
+        )
 
     def _execute_mission(self, record: MissionRecord, control: MissionControl) -> MissionResult:
         control.checkpoint()
         self.motion.reset_recovery()
-        steps = self._plan(record, control)
+        plan = self._plan(record, control)
+        steps = plan.steps
         if any(step.skill_name not in self.spec.skills for step in steps):
             raise ValueError("任务引用了应用未启用的技能")
         self.motion.record_g4({"steps": [{**asdict(step), "status": "PENDING"} for step in steps]})
+        plan_event = asdict(plan)
+        plan_event["steps"] = list(plan_event["steps"])
         self.events.publish(
             "mission_plan",
-            {"steps": [asdict(step) for step in steps], "seed": self.spec.driver.seed},
+            {**plan_event, "seed": self._simulation_seed},
             mission_id=record.mission_id,
         )
+
+        capabilities = self.driver.capabilities()
 
         def context() -> SkillContext:
             control.checkpoint()
@@ -321,6 +558,7 @@ class EmbodiedApp:
                 toolkit=self._toolkit,
                 sandbox=self._sandbox,
                 fast_policy=self._policies.default_handle(),
+                driver_name=capabilities.driver_id,
             )
 
         def dispatch(
@@ -328,7 +566,7 @@ class EmbodiedApp:
         ) -> StepFeedback:
             selected = action.params.get("fast_policy")
             if action.kind == "skill" and isinstance(selected, str):
-                return self._policies.run(
+                feedback = self._policies.run(
                     selected,
                     action,
                     source,
@@ -338,19 +576,34 @@ class EmbodiedApp:
                     requires_hitl=need_hitl,
                     models=self.models,
                 )
-            return self.motion.dispatch(action, source, control=control, requires_hitl=need_hitl)
+            else:
+                feedback = self.motion.dispatch(
+                    action,
+                    source,
+                    control=control,
+                    requires_hitl=need_hitl,
+                    skill_step_id=action.step_id.rsplit(":", 1)[0],
+                )
+            return self.motion.refresh_moving_target(feedback, control)
 
         def emit(event_type: str, payload: dict[str, Any]) -> None:
             if event_type == "g4_ledger":
                 self.motion.record_g4(payload)
             self.events.publish(event_type, payload, mission_id=record.mission_id)
 
+        simulation = self.spec.stage == "simulation" and capabilities.is_simulated
         executor = SkillDAGExecutor(
             self.skills,
             context,
             dispatch,
             emit=emit,
             max_retries=self.spec.middleware.max_local_retries,
+            autonomous_skills=self.spec.hitl.autonomous_skills if simulation else (),
+            allow_simulated_grasp_recovery=(
+                simulation
+                and isinstance(self.driver, EnvAdapterDriver)
+                and capabilities.driver_id == "bigsmall_franka"
+            ),
         )
         results = executor.execute(steps)
         control.checkpoint()
@@ -412,8 +665,7 @@ class EmbodiedApp:
             return self.motion.dispatch(action, source)
 
     def state(self) -> dict[str, Any]:
-        obs = self.sensors.latest()
-        world = self.motion.world_state
+        world, cameras, frame_seq = self.motion.observation_snapshot()
         health = self.driver.health()
         return {
             "app": self.spec.model_dump(mode="json"),
@@ -422,19 +674,11 @@ class EmbodiedApp:
             "stage": health.stage,
             "clock_domain": health.clock_domain,
             "world_state": world.model_dump(mode="json") if world is not None else None,
-            "cameras": [
-                {
-                    "camera_id": cam.camera_id,
-                    "width": cam.width,
-                    "height": cam.height,
-                    "observation_id": obs.observation_id,
-                }
-                for cam in obs.cameras
-            ]
-            if obs
-            else [],
+            "cameras": cameras,
+            "frame_seq": frame_seq,
             "missions": [record.model_dump(mode="json") for record in self.missions.records()],
             "pending_hitl": [request.model_dump(mode="json") for request in self.hitl.pending()],
+            "planning_mode": self.planning_mode,
             "models": self.models.status(),
             "policies": self.policy_status(),
             "icl": self.icl,

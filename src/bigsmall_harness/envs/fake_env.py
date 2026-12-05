@@ -13,6 +13,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from bigsmall_harness.core.clock import SIM_EPOCH_UTC
+from bigsmall_harness.core.sim_faults import (
+    SimulationFaultUpdate,
+    SimulationReset,
+)
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
 from bigsmall_harness.perception.pipeline import SYNTHETIC_TABLETOP_CALIBRATION, TABLETOP_MARKERS
 from bigsmall_harness.schemas import (
@@ -66,6 +70,16 @@ class FakeManipulationAdapter(EnvAdapter):
         self._slipped_once = False
         self._safety_violation = False
         self._active_effects: dict[str, bool] = {}
+        self._reset_faults()
+
+    def _reset_faults(self) -> None:
+        self._motion_speed = 0.0
+        self._motion_until_s = 0.0
+        self._force_slip = False
+        self._friction = 0.6
+        self._object_mass = 0.1
+        self._depth_noise_m = 0.0
+        self._invalid_depth_fraction = 0.0
 
     def manifest(self) -> BenchmarkManifestV1:
         return BenchmarkManifestV1(
@@ -114,6 +128,7 @@ class FakeManipulationAdapter(EnvAdapter):
         self._finger_opening_m = 0.08
         self._shift_armed = False
         self._shifted_once = False
+        self._reset_faults()
         self._active_effects = {
             "scene_ready": True,
             "holding_object": False,
@@ -140,7 +155,7 @@ class FakeManipulationAdapter(EnvAdapter):
         )
         if self._render_camera:
             observation = observation.model_copy(
-                update={"cameras": (self._render_overhead(observation),)}
+                update={"cameras": (self._degrade_depth(self._render_overhead(observation)),)}
             )
         return observation
 
@@ -171,6 +186,7 @@ class FakeManipulationAdapter(EnvAdapter):
                 self._container_open,
                 self._tcp,
             )
+            frame = self._degrade_depth(frame)
         digest = hashlib.sha256(f"{self._episode_id}:{self._tcp}:{self._finger_opening_m}".encode())
         if frame is not None:
             assert frame.rgb_png_base64 is not None and frame.depth_float32_base64 is not None
@@ -275,15 +291,40 @@ class FakeManipulationAdapter(EnvAdapter):
             width=width,
             height=height,
             rgb_png_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+            depth_float32_base64=base64.b64encode(
+                np.full((height, width), 0.6, dtype="<f4").tobytes()
+            ).decode("ascii"),
             calibration_version=observation.calibration_version,
+        )
+
+    def _degrade_depth(self, frame: CameraFramePayload) -> CameraFramePayload:
+        if frame.depth_float32_base64 is None or not (
+            self._depth_noise_m or self._invalid_depth_fraction
+        ):
+            return frame
+        depth = np.frombuffer(base64.b64decode(frame.depth_float32_base64), dtype="<f4").copy()
+        random = np.random.default_rng(self._seed ^ self._step_index)
+        if self._depth_noise_m:
+            depth += random.normal(scale=self._depth_noise_m, size=depth.size)
+        if self._invalid_depth_fraction:
+            depth[random.random(depth.size) < self._invalid_depth_fraction] = 0.0
+        return frame.model_copy(
+            update={"depth_float32_base64": base64.b64encode(depth.tobytes()).decode("ascii")}
         )
 
     def _advance_world(self, dt_s: float) -> int:
         if dt_s < 0 or not math.isfinite(dt_s):
             raise ValueError("duration_s must be finite and nonnegative")
+        if dt_s and self._holding and self._force_slip:
+            self._force_slip = False
+            self._holding = False
+            self._target[2] = 0.04
+            self._finger_opening_m = 0.004
+            self._active_effects["holding_object"] = False
+        if not self._holding:
+            active_dt = max(0.0, min(dt_s, self._motion_until_s - self._sim_time_s))
+            self._target[1] += self._drift * dt_s + self._motion_speed * active_dt
         self._sim_time_s += dt_s
-        if not self._holding and self._drift != 0.0:
-            self._target[1] += self._drift * dt_s
         return max(1, int(round(dt_s / 0.002))) if dt_s > 0 else 0
 
     def hold(self, duration_s: float) -> StepFeedback:
@@ -359,7 +400,11 @@ class FakeManipulationAdapter(EnvAdapter):
                 else math.hypot(self._tcp[0] - self._target[0], self._tcp[1] - self._target[1])
             )
             if dist <= 0.03:
-                if self._slip_on_first_grasp and not self._slipped_once:
+                # 测试替身使用摩擦与重量对应的简化持物判定。
+                if self._force_slip or self._object_mass > 0.25 * self._friction / 0.6:
+                    self._force_slip = False
+                    self._holding = False
+                elif self._slip_on_first_grasp and not self._slipped_once:
                     self._slipped_once = True
                     self._holding = False
                 else:
@@ -415,7 +460,35 @@ class FakeManipulationAdapter(EnvAdapter):
         )
 
     def query(self, name: str, params: dict[str, object] | None = None) -> dict[str, object]:
-        del params
         if name == "workspace_bounds":
             return {"x": [0.1, 0.8], "y": [-0.5, 0.5], "z": [0.0, 0.8]}
+        if name == "reset_scene":
+            request = SimulationReset.from_payload(params or {})
+            seed = self._seed + 1 if request.seed is None else request.seed
+            observation = self.start_episode(
+                task_id=self._task_id, seed=seed, episode_id=self._episode_id
+            )
+            return {"observation": observation.model_dump(mode="json")}
+        if name == "inject_fault":
+            update = SimulationFaultUpdate.from_payload(params or {})
+            fault, parameters = update.fault_type, update.parameters
+            if fault == "TARGET_MOTION":
+                self._motion_speed = float(parameters["speed_m_s"]) * float(
+                    parameters["direction_y"]
+                )
+                self._motion_until_s = self._sim_time_s + float(parameters["duration_s"])
+            elif fault == "OBJECT_SLIP":
+                self._force_slip = True
+            elif fault == "FRICTION_VARIATION":
+                self._friction = float(parameters["friction_coefficient"])
+            elif fault == "PAYLOAD_MASS_VARIATION":
+                self._object_mass = float(parameters["object_mass_kg"])
+            elif fault == "CAMERA_NOISE":
+                self._depth_noise_m = float(parameters["depth_noise_m"])
+                self._invalid_depth_fraction = float(parameters["invalid_depth_fraction"])
+            elif fault == "CLEAR_CAMERA_NOISE":
+                self._depth_noise_m = self._invalid_depth_fraction = 0.0
+            else:
+                raise ValueError("请指定可注入的物理或传感故障")
+            return {"applied": True, "fault_type": fault}
         raise KeyError(f"unsupported query {name!r}")

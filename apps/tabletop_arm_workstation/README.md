@@ -1,6 +1,6 @@
 # 桌面机械臂智能工作站
 
-默认使用零 GPU 的 `fake_arm` 演示扫描、定位、接近、抓取、搬运、放置及开容器。应用使用内置中文任务路由，无需模型服务或 API 密钥。抓取在动作下发前等待人工审批。
+默认使用零 GPU 的 `fake_arm` 演示扫描、定位、接近、抓取、搬运、放置及开容器。应用使用内置中文任务路由，无需模型服务或 API 密钥。抓取在动作下发前等待人工审批。Franka Panda 的 MuJoCo 配置可使用本机 Ollama 动态编排抓放技能，并在三维物理场景中执行。
 
 ## 零 GPU 快速体验
 
@@ -58,7 +58,7 @@ flowchart LR
 
 取消或急停后，用「任务队列」「中间件透视镜」「会话与回放」或 `./scripts/bigsmall-harness app status` 读取状态。审批、任务终止和急停事件可在「会话与回放」中核对。
 
-## 注入扰动并观察 G3 和 G4
+## 在零 GPU 场景观察 G3 和 G4
 
 结束原 Studio 进程，按以下命令启动新会话。
 
@@ -81,22 +81,59 @@ app_dir=apps/tabletop_arm_workstation
 app_dir=apps/tabletop_arm_workstation
 ```
 
-### Franka MuJoCo EGL
+### Franka MuJoCo EGL 与自由自然语言
 
-该配置通过同级 `../BIGsmall/.venv/bin/python` 启动隔离进程，并使用同级仓库的场景资产。验证范围为驱动挂载、工作台扫描和 EGL 相机帧。
+该配置通过同级 `../BIGsmall/.venv/bin/python` 启动隔离进程，从同级仓库读取场景资产。先确认宿主机可使用 EGL 并已启动 Ollama。默认配置选择 `qwen3-vl-research:8b-instruct-q8_0`，命令返回的模型列表应包含所选模型。
 
 ```bash
+curl -fsS http://127.0.0.1:11434/api/tags
 ./scripts/bigsmall-harness studio --app "$app_dir/app.yaml" \
   --profile "$app_dir/profiles/mujoco_franka.yaml"
 ```
 
-在 Studio 提交「扫描工作台」，确认任务成功并显示 `overhead_rgbd` 画面。也可在另一终端取帧。
+在「任务控制台」确认模式为「大模型优先」，提交一条避开样板固定关键词的指令「麻烦先巡视桌面辨认方块的位置，随后把它捡起，安放在绿框内。」在任务规划中核对来源为本地 Ollama，观察「扫描 → 定位 → 接近 → 抓取 → 搬运放置」及完整 3D 动作。可再提交「机械臂先回原点休息一下」或「看看现在桌上东西还在不在」。实时相机可显示在线位置、速度、几何误差和持物状态，也可在另一终端取帧。
 
 ```bash
 curl -fsS http://127.0.0.1:7860/api/camera/overhead_rgbd/latest.png \
   -o /tmp/tabletop-mujoco.png
 file /tmp/tabletop-mujoco.png
 ```
+
+默认 MuJoCo 配置授权仿真抓取和恢复技能连续执行。如果要逐次核对抓取和恢复抓取，把启动命令的 `--profile` 换为 `"$app_dir/profiles/mujoco_franka_hitl.yaml"`。可通过 `BIGSMALL_OLLAMA_BASE_URL`、`BIGSMALL_OLLAMA_MODEL` 覆盖端点、模型名。Ollama 不可用时，可以在有匹配规则的情况下提交「把目标物体搬到目标区」进行规则演练。[配置和失败降级](../../docs/app-development.md)
+
+抓放姿态来自在线 RGB-D 中的目标与绿区位置。相邻两帧产生速度估计，并与几何误差一起进入 G3。抓取后夹爪持物核验或放置后视觉核验可写入 G4 账本。MuJoCo 物理成功和安全违例由离线评测独立判定。开发依赖、EGL 和本机 Ollama 齐备时，运行以下用例验证 Studio 自由文本抓放和下节的在线扰动恢复。
+
+```bash
+.venv/bin/pytest -v -s tests/test_studio_workstation_live.py
+```
+
+#### 演示网络延迟和目标移动
+
+从标准 MuJoCo 配置派生一个临时配置，让每个动作都等待审批，批准后先保持 0.36 秒仿真时间。这样可以在接近动作已生成、尚未执行时推动目标，再通过 RGB-D 双帧估计运动。结束上一轮 Studio 后，从仓库根目录执行。
+
+```bash
+app_dir=apps/tabletop_arm_workstation
+profile_tmp=$(mktemp)
+.venv/bin/python - "$app_dir/profiles/mujoco_franka.yaml" "$profile_tmp" <<'PY'
+from pathlib import Path
+import sys
+
+import yaml
+
+source, target = map(Path, sys.argv[1:])
+profile = yaml.safe_load(source.read_text(encoding="utf-8"))
+profile["hitl"].update(require_all_actions=True, autonomous_skills=[])
+profile.setdefault("middleware", {})["approval_simulation_hold_s"] = 0.36
+target.write_text(yaml.safe_dump(profile, allow_unicode=True), encoding="utf-8")
+PY
+./scripts/bigsmall-harness studio --app "$app_dir/app.yaml" --profile "$profile_tmp"
+```
+
+1. 在「中间件透视镜」设置 RTT 300 毫秒，勾选「模型思考时世界时钟继续」，点击「应用网络设置」。在「任务控制台」提交「麻烦先巡视桌面辨认方块的位置，随后把它捡起，安放在绿框内。」
+2. 在「人工介入与安全」批准扫描和定位的两次只读观测。待「待执行动作 JSON」显示 `skill_name: APPROACH`，先保留该审批。在「中间件透视镜」设置速度 0.025 米/秒、方向 `+Y`、时长 0.4 秒，点击「推动目标物体」。
+3. 返回「人工介入与安全」批准接近动作。观察在线速度、G3 门控和 G4 局部恢复，核对并批准重新生成的动作及后续请求，直到搬运结束。
+
+本次验收的在线 `+Y` 速度为 0.02481 米/秒，触发 1 次 G3 拦截和 1 次 G4 局部恢复，离线搬运成功且安全违例为零。任务结束后可重置场景，再尝试抓取打滑或深度噪声。实验台保留操作记录，仿真中的运动估计使用 RGB-D 和本体反馈。[故障注入 API 和 `403` 门禁](../../docs/web-studio.md#在线故障注入实验台)
 
 ### LIBERO 隔离仿真
 
@@ -108,7 +145,7 @@ file /tmp/tabletop-mujoco.png
   --profile "$app_dir/profiles/libero.yaml"
 ```
 
-在 Studio 提交「扫描工作台」，确认任务成功并查看 `agentview_rgb` 和 `eye_in_hand_rgb`。此配置选择 `libero_spatial:0`，使用 `object_shift` 在回合初始化时施加确定性位置扰动。本节验证驱动挂载、扫描和相机帧。运行中 G3 和 G4 的扰动恢复使用上一节的零 GPU 配置。
+在 Studio 提交「扫描工作台」，确认任务成功并查看 `agentview_rgb` 和 `eye_in_hand_rgb`。此配置选择 `libero_spatial:0`，使用 `object_shift` 在回合初始化时施加确定性位置扰动。本节验证驱动挂载、扫描和相机帧。G3 和 G4 的运行时扰动演练可使用本文的零 GPU 配置或 MuJoCo 配置。
 
 ```bash
 curl -fsS http://127.0.0.1:7860/api/camera/agentview_rgb/latest.png \
@@ -148,7 +185,7 @@ file /tmp/tabletop-libero.png
   --profile "$app_dir/profiles/so100_real_locked.yaml"
 ```
 
-两种模板均使用 `stage: dry_run`、`dry_run_simulator: true` 和 `MONO_REALTIME_V1`。通过 `./scripts/bigsmall-harness app status` 查看 `health.details`，确认 `hardware_execution_gate == "LOCKED"`、`real_motion_dispatch_enabled == false`、`sent_to_hardware == false`。硬件驱动入口只接受实时单调时钟域。
+两种模板均使用 `stage: dry_run`、`dry_run_simulator: true` 和 `MONO_REALTIME_V1`。通过 `./scripts/bigsmall-harness app status` 查看 `health.details`，确认 `hardware_execution_gate == "LOCKED"`、`real_motion_dispatch_enabled == false`、`sent_to_hardware == false`。硬件驱动入口只接受实时单调时钟域。此时故障注入实验台锁定，访问场景重置或故障接口返回 HTTP `403` 并留下审计事件。
 
 现场接入由设备负责人检查厂商 SDK、设备侧独立急停及看门狗。Franka 需核对 Panda 或 FR3 机型及 FCI，SO-100 系列需核对机型及 Feetech 串口舵机映射。确认基座坐标系、关节零位、工具中心点、工作区和速度限制后保存现场标定文件。应用使用标定文件的 SHA-256 指纹验证标定内容。
 

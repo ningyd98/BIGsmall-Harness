@@ -29,6 +29,7 @@ class SkillSpec:
     timeout_s: float = 10.0
     fallback_skill: str | None = None
     requires_hitl: bool = False
+    input_schema_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.name.strip() or not self.version.strip():
@@ -65,6 +66,7 @@ class SkillContext:
     toolkit: ReadOnlyToolkit | Toolkit | None = None
     sandbox: SafeCodeSandbox | None = None
     fast_policy: object | None = None
+    driver_name: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.toolkit, Toolkit):
@@ -93,6 +95,7 @@ def skill(
     description: str = "",
     version: str = "1.0.0",
     input_schema: Mapping[str, Any] | None = None,
+    input_schema_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     preconditions: tuple[str, ...] = (),
     postconditions: tuple[str, ...] = (),
     irreversible: bool = False,
@@ -105,6 +108,9 @@ def skill(
         description=description,
         version=version,
         input_schema=dict(input_schema or {}),
+        input_schema_overrides={
+            driver: dict(schema) for driver, schema in (input_schema_overrides or {}).items()
+        },
         preconditions=tuple(preconditions),
         postconditions=tuple(postconditions),
         irreversible=irreversible,

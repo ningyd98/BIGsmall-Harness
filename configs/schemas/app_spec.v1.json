@@ -54,6 +54,14 @@
     "HitlSpec": {
       "additionalProperties": false,
       "properties": {
+        "autonomous_skills": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Autonomous Skills",
+          "type": "array"
+        },
         "require_all_actions": {
           "default": false,
           "title": "Require All Actions",
@@ -188,6 +196,28 @@
           "title": "Base Url",
           "type": "string"
         },
+        "base_url_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url Env"
+        },
+        "disable_thinking": {
+          "default": false,
+          "title": "Disable Thinking",
+          "type": "boolean"
+        },
+        "json_mode": {
+          "default": false,
+          "title": "Json Mode",
+          "type": "boolean"
+        },
         "max_latency_ms": {
           "default": 5000.0,
           "exclusiveMinimum": 0.0,
@@ -199,6 +229,18 @@
           "title": "Model",
           "type": "string"
         },
+        "model_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Env"
+        },
         "provider": {
           "enum": [
             "openai",
@@ -209,6 +251,29 @@
           ],
           "title": "Provider",
           "type": "string"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
+        },
+        "supports_vision": {
+          "default": false,
+          "title": "Supports Vision",
+          "type": "boolean"
         },
         "tier": {
           "enum": [
@@ -273,6 +338,15 @@
       },
       "title": "PerceptionSpec",
       "type": "object"
+    },
+    "PlanningMode": {
+      "enum": [
+        "llm_first",
+        "edge_only",
+        "routes_first",
+        "routes_only"
+      ],
+      "type": "string"
     },
     "PolicyDefinition": {
       "additionalProperties": false,
@@ -363,6 +437,16 @@
   },
   "additionalProperties": false,
   "properties": {
+    "allow_route_fallback": {
+      "default": true,
+      "title": "Allow Route Fallback",
+      "type": "boolean"
+    },
+    "attach_camera_frame": {
+      "default": false,
+      "title": "Attach Camera Frame",
+      "type": "boolean"
+    },
     "description": {
       "default": "",
       "title": "Description",
@@ -413,6 +497,10 @@
     },
     "perception": {
       "$ref": "#/$defs/PerceptionSpec"
+    },
+    "planning_mode": {
+      "$ref": "#/$defs/PlanningMode",
+      "default": "routes_first"
     },
     "policies": {
       "default": [],

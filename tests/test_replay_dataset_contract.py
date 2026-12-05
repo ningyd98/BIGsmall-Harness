@@ -37,7 +37,9 @@ def _observe(
     )
 
 
-def _rollout(root: Path, *, escaped: bool = False, corrected: bool = False) -> Path:
+def _rollout(
+    root: Path, *, escaped: bool = False, corrected: bool = False, compound_motion: bool = False
+) -> Path:
     bus = EventBus(root)
     bus.publish("app_started", {"app": {"stage": "simulation", "driver": {"name": "fake_arm"}}})
     bus.publish(
@@ -77,7 +79,12 @@ def _rollout(root: Path, *, escaped: bool = False, corrected: bool = False) -> P
     _observe(bus, "after", 2, 0.5, "frames/after.png")
     bus.publish(
         "action_feedback",
-        {"accepted": True, "physics_steps": 500, "sim_time_s": 2},
+        {
+            "accepted": True,
+            "physics_steps": 500,
+            "sim_time_s": 2,
+            "details": {"compound_motion": compound_motion},
+        },
         mission_id="move",
     )
     bus.publish(
@@ -119,6 +126,13 @@ def test_export_uses_executed_correction_of_failed_mission(tmp_path: Path) -> No
     assert episode["length"] == 1
     (trace,) = _read_jsonl(out / "meta/provenance.jsonl")
     assert trace["hitl_request_id"] == "r"
+
+
+def test_export_does_not_label_compound_motion_as_single_dispatched_pose(tmp_path: Path) -> None:
+    export = importlib.import_module("bigsmall_harness.replay.lerobot_export").export_lerobot
+    session = _rollout(tmp_path / "sessions", compound_motion=True)
+    with pytest.raises(ValueError, match="没有可导出的已执行动作"):
+        export([session], tmp_path / "out", format="jsonl")
 
 
 def test_export_rejects_frame_symlink_escape_without_partial_dataset(tmp_path: Path) -> None:

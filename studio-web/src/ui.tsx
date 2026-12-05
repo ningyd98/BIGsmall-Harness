@@ -13,7 +13,9 @@ const statusLabels: Record<string, [string, string]> = {
   ESTOPPED: ["急停中止", "red"],
   BLOCKED: ["已拦截", "red"],
   NEEDS_RECOVERY: ["待恢复", "amber"],
-  COMMITTED: ["已提交", "green"],
+  COMMITTED: ["已提交账本", "green"],
+  G3_BLOCKED: ["G3 门控拦截", "red"],
+  G4_RECOVERING: ["G4 局部恢复", "amber"],
   SKIPPED: ["已跳过", "muted"],
   READY: ["可执行", "cyan"],
 };
@@ -40,6 +42,36 @@ export function StatusBadge({ status }: { status: string }) {
   const [label, tone] = statusLabels[status.toUpperCase()] ?? [status, "muted"];
   return <span className={`badge ${tone}`}><i />{label}</span>;
 }
+
+const skillLabels: Record<string, string> = {
+  scan_workspace: "扫描工作台",
+  locate_object: "定位目标物体",
+  approach_grasp: "对准抓取位置",
+  grasp: "抓取并抬升",
+  transport_and_place: "运送至目标区",
+  recover_dropped_object: "恢复掉落物体",
+  home_arm: "机械臂归位",
+  open_container: "打开容器",
+  observe_workspace: "刷新工作区观测",
+  hold_position: "保持末端姿态",
+};
+
+export const skillName = (name: string) => skillLabels[name] ?? name;
+
+const gateReasons: Record<string, string> = {
+  completion_bound_exceeds_tolerance: "预计完成误差超过容差",
+  context_mismatch: "动作引用的观测上下文已变化",
+  calibration_mismatch: "相机标定不一致",
+  identity_or_sensor_invalid: "目标身份或感知数据无效",
+  identity_or_sensor_unknown: "目标身份或感知状态待确认",
+  current_sensor_status_unknown: "当前感知状态待确认",
+  current_sensor_status_invalid: "当前感知数据无效",
+  required_sensor_unavailable: "缺少必需传感器",
+  ordinary_ttl_expired: "动作引用的观测已过期",
+  geometric_or_motion_bound_missing: "缺少几何或运动误差上界",
+};
+
+export const gateReason = (code: string) => gateReasons[code] ?? `动作证据未通过（${code}）`;
 
 export function Panel({ title, icon: Icon, aside, children, className = "" }: {
   title: string;
@@ -115,8 +147,10 @@ export const eventLabels: Record<string, string> = {
   studio_connected: "Studio 已连接",
   observation: "在线观测更新",
   camera_frame: "相机帧更新",
+  camera_frame_updated: "相机帧更新",
   frame_updated: "相机帧更新",
   mission_plan: "任务计划已生成",
+  skill_step_status: "技能步骤状态变更",
   mission_submitted: "任务已提交",
   mission_status: "任务状态变更",
   mission_status_changed: "任务状态变更",
@@ -138,6 +172,11 @@ export const eventLabels: Record<string, string> = {
   estop_triggered: "触发急停",
   estop_reset: "急停已复位",
   model_degraded: "模型网关降级",
+  planner_fallback: "规划器已回退到规则路由",
+  planner_mode_changed: "规划模式变更",
+  fault_injected: "已应用仿真故障设置",
+  scene_reset: "仿真场景已重置",
+  sim_operation_blocked: "仿真操作已拦截",
   model_accounting: "模型调用计量",
   policy_metrics: "快环策略运行指标",
   policy_replan: "快环请求重规划",

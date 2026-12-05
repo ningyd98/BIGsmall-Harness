@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from bigsmall_harness.core.clock import RealtimeClock, sim_time_to_utc
 from bigsmall_harness.core.evidence import (
     ActionEvidenceContract,
     VisualEvidence,
+    finite_coordinates,
     validate_b3,
     validate_evidence,
 )
@@ -16,8 +18,22 @@ from bigsmall_harness.middleware.base import (
     HarnessMiddleware,
     MiddlewareDecision,
 )
+from bigsmall_harness.schemas import ObservationPayload
 
 GateAblationMode = Literal["full", "b3", "no_uncertainty", "no_time_validity"]
+
+
+def _observed_target_displacement(
+    source: ObservationPayload, current: ObservationPayload
+) -> float | None:
+    key = "online_target_center_m"
+    if any(obs.active_effects.get("holding_object") is True for obs in (source, current)):
+        return 0.0
+    if key not in source.metadata and key not in current.metadata:
+        return 0.0
+    origin = finite_coordinates(source.metadata.get(key), 3)
+    latest = finite_coordinates(current.metadata.get(key), 3)
+    return math.dist(origin, latest) if origin is not None and latest is not None else None
 
 
 class ConsistencyGateMiddleware(HarnessMiddleware):
@@ -67,6 +83,19 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
             ctx.motion_bound_m_s if ctx.motion_bound_m_s is not None else self._default_motion_m_s
         )
         ttl_s = 1e9 if self._mode == "no_time_validity" else ctx.action.ordinary_ttl_s
+        identity = source.identity_status
+        if identity != "INVALID" and now_obs.identity_status != "CONFIRMED":
+            identity = now_obs.identity_status
+        sensor = source.sensor_status
+        if sensor != "INVALID" and now_obs.sensor_status != "VALID":
+            sensor = now_obs.sensor_status
+        if ctx.action.target_object == "target" and sensor == "VALID":
+            # A stopped object can still be far from where the plan observed it.
+            displacement = _observed_target_displacement(source, now_obs)
+            if displacement is None:
+                sensor = "UNKNOWN"
+            else:
+                geo_err += displacement
 
         evidence = VisualEvidence(
             observation_id=source.observation_id,
@@ -74,9 +103,11 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
             captured_at=captured_dt,
             geometric_error_bound_m=geo_err,
             motion_bound_m_s=motion,
-            identity_status=source.identity_status,
-            sensor_status=source.sensor_status,
-            available_sensors=source.available_sensors,
+            identity_status=identity,
+            sensor_status=sensor,
+            available_sensors=tuple(
+                name for name in source.available_sensors if name in now_obs.available_sensors
+            ),
         )
         contract = ActionEvidenceContract(
             evidence=evidence,

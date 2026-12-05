@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 from bigsmall_harness.app.events import StudioEvent, read_session_events
 from bigsmall_harness.app.hitl import HitlDecision, HitlRequest
 from bigsmall_harness.app.mission import MissionControl, MissionRecord
-from bigsmall_harness.app.runtime import EmbodiedApp
+from bigsmall_harness.app.runtime import EmbodiedApp, MissionPlan
 from bigsmall_harness.app.spec import AppSpec, DriverSpec
 from bigsmall_harness.devtools.env_manager import default_repo_root
 from bigsmall_harness.schemas import ActionPayload
@@ -184,6 +184,7 @@ def _safe_spec(logged: AppSpec, trusted: AppSpec, output_root: Path) -> AppSpec:
             "skill_file": trusted.skill_file,
             "icl_package_dir": trusted.icl_package_dir,
             "models": (),
+            "planning_mode": "routes_only",
             "policies": (),
             "perception": logged.perception.model_copy(update={"edge_scene_profile": None}),
             "hitl": logged.hitl.model_copy(
@@ -211,16 +212,28 @@ class _Mission:
     record: MissionRecord
     plan: tuple[SkillStep, ...] | None
     approvals: deque[_Approval]
+    scene_generation: int
+    seed: int
 
 
 def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]:
     records: dict[str, MissionRecord] = {}
-    ordered: dict[str, None] = {}
+    ordered: dict[str, tuple[int, int]] = {}
     plans: dict[str, tuple[SkillStep, ...]] = {}
     approvals: dict[str, _Approval] = {}
     by_mission: dict[str, deque[_Approval]] = defaultdict(deque)
+    scene_generation = 0
     for event in events:
         mission_id = event.mission_id
+        if event.type == "fault_injected":
+            raise ValueError("会话含在线故障或网络设置变更，请使用只读回放查看原始证据")
+        if event.type == "scene_reset":
+            updated_seed = event.payload.get("seed")
+            if mission_id is not None or type(updated_seed) is not int or updated_seed < 0:
+                raise ValueError("会话中的场景重置种子无效")
+            scene_generation += 1
+            seed = updated_seed
+            continue
         if mission_id is None:
             if event.type in {"mission_status", "mission_plan", "hitl_requested", "hitl_resolved"}:
                 raise ValueError("任务事件缺少任务标识")
@@ -236,12 +249,12 @@ def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]
                 raise ValueError("会话中的任务标识或指令不一致")
             records[mission_id] = record
             if record.status == "RUNNING":
-                ordered[mission_id] = None
+                ordered.setdefault(mission_id, (scene_generation, seed))
         elif event.type == "mission_plan":
             if (
                 mission_id not in ordered
                 or mission_id in plans
-                or event.payload.get("seed") != seed
+                or ordered[mission_id] != (scene_generation, event.payload.get("seed"))
             ):
                 raise ValueError("会话中的任务计划或种子不一致")
             plans[mission_id] = _DAG.validate_python(event.payload.get("steps"))
@@ -267,7 +280,10 @@ def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]
             approval_to_resolve.decision = HitlDecision.model_validate(
                 {key: value for key, value in event.payload.items() if key != "request_id"}
             )
-    return [_Mission(records[key], plans.get(key), by_mission[key]) for key in ordered]
+    return [
+        _Mission(records[key], plans.get(key), by_mission[key], generation, initial_seed)
+        for key, (generation, initial_seed) in ordered.items()
+    ]
 
 
 class _ReplayApp(EmbodiedApp):
@@ -275,10 +291,14 @@ class _ReplayApp(EmbodiedApp):
 
     recorded_plan: tuple[SkillStep, ...] | None = None
 
-    def _plan(self, record: MissionRecord, control: MissionControl) -> tuple[SkillStep, ...]:
-        if self.recorded_plan is not None:
-            return self.recorded_plan
-        return super()._plan(record, control)
+    def _plan(self, record: MissionRecord, control: MissionControl) -> MissionPlan:
+        if self.recorded_plan is None:
+            raise ValueError("原任务未生成可复现的技能计划")
+        return MissionPlan(
+            self.recorded_plan,
+            "route_fallback",
+            reasoning_summary="使用源会话已记录的技能计划。",
+        )
 
 
 def _same_action(original: ActionPayload, current: ActionPayload) -> bool:
@@ -377,11 +397,18 @@ def reproduce_session(
             "disturbances": disturbances,
         }
         app.events.publish("replay_started", origin)
+        simulated = []
+        generation = 0
+        for mission in missions:
+            if mission.scene_generation != generation:
+                app.reset_simulation({"seed": mission.seed})
+                generation = mission.scene_generation
+            simulated.append(_run_mission(app, mission))
         return {
             **origin,
             "session_id": app.events.session_id,
             "session_dir": str(app.events.session_dir),
-            "missions": [_run_mission(app, mission) for mission in missions],
+            "missions": simulated,
         }
     finally:
         app.stop()

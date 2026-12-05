@@ -5,6 +5,7 @@ export interface Mission {
   instruction: string;
   status: string;
   detail?: unknown;
+  steps?: { status: string; metadata?: { step_id?: string } }[];
 }
 
 export interface HitlRequest {
@@ -19,21 +20,69 @@ export interface Camera {
   width: number;
   height: number;
   observation_id: string;
+  frame_seq?: number;
 }
 
 export interface WorldState {
-  entities: Record<string, { label: string; position_m?: number[] | null; confidence?: number | null }>;
+  entities: Record<string, {
+    label: string;
+    position_m?: number[] | null;
+    velocity_m_s?: number[] | null;
+    confidence?: number | null;
+  }>;
   predicates: Record<string, boolean>;
   proprio: JsonRecord;
+  observation_id: string;
   timestamp_s: number;
+  geometric_error_bound_m?: number;
 }
 
 export interface G3Sample {
   timestamp_s: number;
-  bound_m: number;
-  allowed_m: number;
+  bound_m: number | null;
+  allowed_m: number | null;
   accepted: boolean;
   reasons: string[];
+}
+
+export type PlanningMode = "llm_first" | "edge_only" | "routes_first" | "routes_only";
+
+export interface ModelProfile {
+  tier: string;
+  provider: string;
+  model: string;
+  available?: boolean;
+  supports_vision?: boolean;
+  probe_latency_ms?: number | null;
+  last_latency_ms?: number | null;
+  error?: string | null;
+}
+
+export interface ModelStatus {
+  planning_mode?: PlanningMode;
+  profiles: ModelProfile[];
+  current_tier?: string | null;
+  cloud_degraded?: boolean;
+  consecutive_timeouts?: number;
+}
+
+export interface SimulatorNetwork {
+  network_rtt_ms: number;
+  network_loss_rate: number;
+  pause_world_during_thinking: boolean;
+}
+
+export interface SimulatorFault extends SimulatorNetwork {
+  fault_type?: string | null;
+  parameters?: Record<string, number>;
+  sequence: number;
+  timestamp?: string;
+  timestamp_utc?: string;
+  sim_time_s?: number;
+}
+
+export interface SimulatorFaultState extends SimulatorNetwork {
+  history: SimulatorFault[];
 }
 
 export interface G4Step {
@@ -90,24 +139,24 @@ export interface PolicyState {
 
 export interface StudioState {
   app: JsonRecord & { name: string; description?: string };
-  driver: JsonRecord & { driver_id: string };
+  driver: JsonRecord & { driver_id: string; is_simulated?: boolean };
   health: DriverHealth;
   stage: string;
   clock_domain: string;
   world_state: WorldState | null;
   cameras: Camera[];
+  frame_seq?: number;
   metrics: Metrics;
   policies?: PolicyState[];
   missions: Mission[];
   pending_hitl: HitlRequest[];
-  models: {
-    profiles: unknown;
-    current_tier?: string | null;
-    cloud_degraded?: boolean;
-    consecutive_timeouts?: number;
-  };
+  planning_mode?: PlanningMode;
+  models: ModelStatus;
   icl: { package_id: string; manifest_sha256: string } | null;
 }
+
+export const simulatorEnabled = (state: StudioState | null) =>
+  state?.stage === "simulation" && state.app.stage === "simulation" && state.driver.is_simulated === true;
 
 export interface StudioEvent {
   session_id: string;

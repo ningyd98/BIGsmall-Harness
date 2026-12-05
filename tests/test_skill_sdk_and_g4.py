@@ -76,6 +76,50 @@ def test_registry_loads_decorated_entry_point(monkeypatch: pytest.MonkeyPatch) -
         registry.register(inspect)
 
 
+def test_observed_drop_after_commit_uses_local_recovery_without_repeating_grasp() -> None:
+    scene = Scene()
+    registry = SkillRegistry()
+
+    @skill(name="grasp", postconditions=("holding_object",), fallback_skill="recover")
+    def grasp(_: SkillContext, __: dict[str, Any]) -> Iterable[ActionPayload]:
+        return (ActionPayload(action_id="grasp", kind="skill", effects=("holding_object",)),)
+
+    @skill(name="recover", preconditions=("target_dropped",), postconditions=("holding_object",))
+    def recover(_: SkillContext, __: dict[str, Any]) -> Iterable[ActionPayload]:
+        return (ActionPayload(action_id="recover", kind="skill", effects=("holding_object",)),)
+
+    @skill(
+        name="place",
+        preconditions=("holding_object",),
+        postconditions=("object_at_goal",),
+        fallback_skill="recover",
+        irreversible=True,
+    )
+    def place(_: SkillContext, __: dict[str, Any]) -> Iterable[ActionPayload]:
+        return (ActionPayload(action_id="place", kind="skill", effects=("object_at_goal",)),)
+
+    for implementation in (grasp, recover, place):
+        registry.register(implementation)
+
+    def emit(event: str, payload: dict[str, Any]) -> None:
+        if (
+            event == "g4_ledger"
+            and "pick" in payload["committed_steps"]
+            and len(scene.actions) == 1
+        ):
+            scene.predicates.update(holding_object=False, target_dropped=True)
+
+    executor = SkillDAGExecutor(
+        registry, scene.context, scene.dispatch, emit=emit, allow_simulated_grasp_recovery=True
+    )
+    results = executor.execute(
+        (SkillStep("pick", "grasp"), SkillStep("set", "place", depends_on=("pick",)))
+    )
+    assert [r.status for r in results] == ["SUCCEEDED", "SUCCEEDED"]
+    assert [name for name, _ in scene.actions] == ["grasp", "recover", "place"]
+    assert executor.ledger.completed_resubmissions == 0
+
+
 def test_repairs_observed_missing_ancestor_and_preserves_irreversible_commit() -> None:
     scene = Scene()
     registry = SkillRegistry()

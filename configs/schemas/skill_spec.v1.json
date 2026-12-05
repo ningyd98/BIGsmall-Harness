@@ -22,6 +22,14 @@
       "title": "Input Schema",
       "type": "object"
     },
+    "input_schema_overrides": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Input Schema Overrides",
+      "type": "object"
+    },
     "irreversible": {
       "default": false,
       "title": "Irreversible",

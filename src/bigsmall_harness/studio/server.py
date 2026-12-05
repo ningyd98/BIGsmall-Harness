@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import shutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,7 +20,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from bigsmall_harness.app import EmbodiedApp, HitlDecision, StudioEvent
 from bigsmall_harness.app.events import read_session_events
 from bigsmall_harness.app.runtime import JogGripper
+from bigsmall_harness.app.spec import PlanningMode
 from bigsmall_harness.studio.session_io import export_session_html, export_session_rerun
+
+_SIMULATION_OPERATIONS = {
+    ("GET", "/api/sim/faults"): "read_faults",
+    ("POST", "/api/sim/faults"): "apply_faults",
+    ("POST", "/api/sim/reset"): "reset_scene",
+}
 
 
 class _RequestModel(BaseModel):
@@ -50,8 +56,22 @@ class JogRequest(_RequestModel):
     gripper: JogGripper | None = None
 
 
+class PlanningModeRequest(_RequestModel):
+    planning_mode: PlanningMode
+
+
 def _same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
     return origin is None or origin == f"{scheme}://{host}"
+
+
+async def _simulation_json(request: Request, *, allow_empty: bool = False) -> object:
+    if allow_empty and not await request.body():
+        return {}
+    try:
+        payload: object = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="请求正文需为有效的 JSON") from exc
+    return payload
 
 
 def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = None) -> FastAPI:
@@ -69,6 +89,17 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
 
     @app.middleware("http")
     async def require_same_origin(request: Request, call_next: Any) -> Response:
+        path = request.url.path
+        prefix = request.scope.get("root_path", "").rstrip("/")
+        if prefix and path.startswith(f"{prefix}/"):
+            path = path.removeprefix(prefix)
+        operation = _SIMULATION_OPERATIONS.get((request.method, path.rstrip("/")))
+        if operation is not None:
+            # 先按应用发布阶段封锁并审计，之后才接触请求正文或进行同源检查。
+            try:
+                await asyncio.to_thread(embodied_app.require_simulation, operation)
+            except PermissionError as exc:
+                return JSONResponse({"detail": str(exc)}, status_code=403)
         if request.method == "POST" and not _same_origin(
             request.headers.get("origin"), request.headers.get("host"), request.url.scheme
         ):
@@ -79,6 +110,10 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
     @app.exception_handler(KeyError)
     async def missing(_: Request, exc: Exception) -> Response:
         return JSONResponse({"detail": f"未找到资源 {exc}"}, status_code=404)
+
+    @app.exception_handler(PermissionError)
+    async def forbidden(_: Request, exc: Exception) -> Response:
+        return JSONResponse({"detail": str(exc)}, status_code=403)
 
     @app.exception_handler(RuntimeError)
     async def unavailable(_: Request, exc: Exception) -> Response:
@@ -101,24 +136,49 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
     def state() -> dict[str, Any]:
         return embodied_app.state()
 
+    @app.get("/api/sim/faults")
+    def simulation_faults() -> dict[str, Any]:
+        return embodied_app.simulation_faults()
+
+    @app.post("/api/sim/faults")
+    async def apply_simulation_faults(request: Request) -> dict[str, Any]:
+        payload = await _simulation_json(request)
+        return await asyncio.to_thread(embodied_app.apply_simulation_faults, payload)
+
+    @app.post("/api/sim/reset")
+    async def reset_simulation(request: Request) -> dict[str, Any]:
+        payload = await _simulation_json(request, allow_empty=True)
+        return await asyncio.to_thread(embodied_app.reset_simulation, payload)
+
+    @app.get("/api/models")
+    def models() -> dict[str, Any]:
+        return {**embodied_app.models.check_health(), "planning_mode": embodied_app.planning_mode}
+
+    @app.post("/api/models/mode")
+    def set_model_mode(payload: PlanningModeRequest) -> dict[str, PlanningMode]:
+        return {"planning_mode": embodied_app.set_planning_mode(payload.planning_mode)}
+
     @app.get("/api/camera/{camera_id}/latest.png")
-    def camera(camera_id: str) -> Response:
-        observation = embodied_app.sensors.latest()
-        if observation is not None:
-            for frame in observation.cameras:
-                if frame.camera_id == camera_id and frame.rgb_png_base64 is not None:
-                    png = base64.b64decode(frame.rgb_png_base64, validate=True)
-                    if png.startswith(b"\x89PNG\r\n\x1a\n"):
-                        return Response(
-                            png, media_type="image/png", headers={"Cache-Control": "no-store"}
-                        )
-        raise HTTPException(status_code=404, detail="此相机暂无在线 PNG 帧")
+    def camera(camera_id: str, seq: int | None = None) -> FileResponse:
+        path = embodied_app.motion.camera_frame(camera_id, seq)
+        frames = embodied_app.events.session_dir.resolve() / "frames"
+        if path is None or not path.resolve().is_relative_to(frames) or not path.is_file():
+            raise HTTPException(status_code=404, detail="此相机暂无所请求的在线 PNG 帧")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/missions", status_code=202)
     def submit(payload: MissionRequest) -> dict[str, Any]:
         return embodied_app.submit_mission(payload.instruction, preempt=payload.preempt).model_dump(
             mode="json"
         )
+
+    @app.get("/api/missions")
+    def missions() -> dict[str, Any]:
+        return {
+            "missions": [
+                record.model_dump(mode="json") for record in embodied_app.missions.records()
+            ]
+        }
 
     @app.post("/api/missions/{mission_id}/{operation}")
     def mission_operation(
@@ -155,7 +215,12 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
     def skills() -> dict[str, Any]:
         return {
             "skills": [
-                asdict(embodied_app.skills.get(name).spec) for name in embodied_app.spec.skills
+                {
+                    field: value
+                    for field, value in asdict(spec).items()
+                    if field != "input_schema_overrides"
+                }
+                for spec in embodied_app.skill_specs()
             ]
         }
 
