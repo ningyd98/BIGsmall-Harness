@@ -119,6 +119,12 @@ class PolicyRegistry:
         self._plugins: dict[str, EntryPoint] = {}
         if discover:
             for plugin in entry_points(group="bigsmall_harness.policies"):
+                if (
+                    plugin.dist
+                    and plugin.dist.name == "bigsmall-harness"
+                    and plugin.name in self._factories
+                ):
+                    continue
                 self._check_name(plugin.name)
                 self._plugins[plugin.name] = plugin
 

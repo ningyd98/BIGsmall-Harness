@@ -107,6 +107,7 @@ class PolicyRuntime:
         )
         provenance = {goal: source}
         approved_goal = goal
+        skill_step_id = action.step_id.rsplit(":", 1)[0]
 
         def observe() -> tuple[ObservationPayload, WorldState]:
             control.checkpoint()
@@ -118,7 +119,11 @@ class PolicyRuntime:
             if denied is not None:
                 return denied
             return motion.dispatch(
-                proposal, observation, control=control, requires_hitl=requires_hitl
+                proposal,
+                observation,
+                control=control,
+                requires_hitl=requires_hitl,
+                skill_step_id=skill_step_id,
             )
 
         def stopped() -> bool:

@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "EntityState": {
+      "additionalProperties": false,
+      "properties": {
+        "bbox_2d": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bbox 2D"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "entity_id": {
+          "minLength": 1,
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "observed_at_s": {
+          "minimum": 0.0,
+          "title": "Observed At S",
+          "type": "number"
+        },
+        "position_m": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position M"
+        },
+        "position_uncertainty_m": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Position Uncertainty M",
+          "type": "number"
+        },
+        "source_camera": {
+          "minLength": 1,
+          "title": "Source Camera",
+          "type": "string"
+        },
+        "velocity_m_s": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Velocity M S",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity_id",
+        "label",
+        "confidence",
+        "observed_at_s",
+        "source_camera"
+      ],
+      "title": "EntityState",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "clock_domain": {
+      "enum": [
+        "WALL_TIME_V1",
+        "SIM_TIME_V1",
+        "MONO_REALTIME_V1"
+      ],
+      "title": "Clock Domain",
+      "type": "string"
+    },
+    "entities": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EntityState"
+      },
+      "title": "Entities",
+      "type": "object"
+    },
+    "geometric_error_bound_m": {
+      "default": 0.0021,
+      "minimum": 0.0,
+      "title": "Geometric Error Bound M",
+      "type": "number"
+    },
+    "motion_bound_m_s": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Motion Bound M S",
+      "type": "number"
+    },
+    "observation_id": {
+      "minLength": 1,
+      "title": "Observation Id",
+      "type": "string"
+    },
+    "predicates": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "title": "Predicates",
+      "type": "object"
+    },
+    "proprio": {
+      "additionalProperties": true,
+      "title": "Proprio",
+      "type": "object"
+    },
+    "state_id": {
+      "minLength": 1,
+      "title": "State Id",
+      "type": "string"
+    },
+    "timestamp_s": {
+      "minimum": 0.0,
+      "title": "Timestamp S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "state_id",
+    "clock_domain",
+    "timestamp_s",
+    "observation_id"
+  ],
+  "title": "WorldState",
+  "type": "object"
+}

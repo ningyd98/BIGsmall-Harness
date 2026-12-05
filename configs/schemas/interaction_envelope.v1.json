@@ -11,7 +11,8 @@
       "default": "SIM_TIME_V1",
       "enum": [
         "WALL_TIME_V1",
-        "SIM_TIME_V1"
+        "SIM_TIME_V1",
+        "MONO_REALTIME_V1"
       ],
       "title": "Clock Domain",
       "type": "string"

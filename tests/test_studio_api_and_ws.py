@@ -1,6 +1,7 @@
 from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
+from zipfile import ZipFile
 
 import pytest
 from PIL import Image
@@ -96,3 +97,43 @@ def test_studio_hitl_approval_and_cancellation(tmp_path: Path) -> None:
             )
             assert result.status_code == 200
             assert app.missions.wait(mission_id, 3).status == expected
+
+
+def test_studio_session_flywheel_endpoints(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from bigsmall_harness.app import AppSpec, EmbodiedApp
+    from bigsmall_harness.studio.server import create_studio_app
+
+    sample = Path(__file__).resolve().parents[1] / "apps/tabletop_arm_workstation/app.yaml"
+    spec = AppSpec.from_yaml(sample).model_copy(update={"session_root": tmp_path / "sessions"})
+    app = EmbodiedApp(spec, source_path=sample)
+    with TestClient(create_studio_app(app)) as client:
+        mission = app.submit_mission("把目标物体搬到目标区")
+        deadline = monotonic() + 3
+        while monotonic() < deadline and not app.hitl.pending():
+            sleep(0.01)
+        request = app.hitl.pending()[0]
+        assert (
+            client.post(
+                f"/api/hitl/{request.request_id}/resolve", json={"decision": "approve"}
+            ).status_code
+            == 200
+        )
+        assert app.missions.wait(mission.mission_id, 5).status == "SUCCEEDED"
+        base = f"/api/sessions/{app.events.session_id}"
+        inspect = client.get(f"{base}/inspect")
+        assert inspect.status_code == 200
+        assert inspect.json()["event_count"] > 10
+        reproduced = client.post(f"{base}/sim-repro")
+        assert reproduced.status_code == 200, reproduced.text
+        assert reproduced.json()["session_id"] != app.events.session_id
+        dataset = client.post(f"{base}/export-lerobot")
+        assert dataset.status_code == 200, dataset.text
+        with ZipFile(BytesIO(dataset.content)) as bundle:
+            assert "meta/info.json" in bundle.namelist()
+            assert any(name.endswith(".png") for name in bundle.namelist())
+        reflection = client.post(f"{base}/reflect")
+        assert reflection.status_code == 200, reflection.text
+        assert "反思" in reflection.content.decode()

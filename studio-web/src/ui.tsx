@@ -106,6 +106,10 @@ export function formatDate(value?: string | null) {
 }
 
 export const eventLabels: Record<string, string> = {
+  replay_completed: "已生成仿真复现",
+  replay_started: "已开始仿真复现",
+  replay_hitl_blocked: "复现审批已拦截",
+  replay_mission_source: "复现任务来源",
   app_started: "应用启动",
   app_stopped: "应用停止",
   studio_connected: "Studio 已连接",
@@ -124,8 +128,10 @@ export const eventLabels: Record<string, string> = {
   g3_sample: "G3 一致性采样",
   g4_ledger: "G4 执行账本更新",
   g4_ledger_updated: "G4 执行账本更新",
+  g4_recovery: "G4 恢复决策",
   safety_blocked: "安全护栏拦截",
   action_blocked: "中间件拦截动作",
+  action_preview: "动作规划预演",
   action_dispatch: "动作已下发",
   action_feedback: "动作执行反馈",
   estop: "触发急停",
@@ -133,6 +139,9 @@ export const eventLabels: Record<string, string> = {
   estop_reset: "急停已复位",
   model_degraded: "模型网关降级",
   model_accounting: "模型调用计量",
+  policy_metrics: "快环策略运行指标",
+  policy_replan: "快环请求重规划",
+  policy_replan_degraded: "重规划已降级",
 };
 
 export function parseObject(text: string): JsonRecord {

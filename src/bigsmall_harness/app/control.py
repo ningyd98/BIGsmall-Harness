@@ -192,6 +192,7 @@ class ActionController:
         control: MissionControl | None = None,
         requires_hitl: bool = False,
         account_hold: bool = False,
+        skill_step_id: str | None = None,
     ) -> StepFeedback:
         mission_id = control.mission_id if control else None
         if control is not None:
@@ -317,11 +318,10 @@ class ActionController:
                 return self._blocked(obs, "HARDWARE_LOCKED", str(exc))
             if not isinstance(self.driver, BaseHardwareDriver):
                 return self._blocked(obs, "HARDWARE_LOCKED", "真机驱动缺少统一安全契约")
-        self.events.publish(
-            "action_dispatch",
-            {"action": command.model_dump(mode="json"), "sim_time_s": obs.sim_time_s},
-            mission_id=mission_id,
-        )
+        dispatch_event = {"action": command.model_dump(mode="json"), "sim_time_s": obs.sim_time_s}
+        if skill_step_id is not None:
+            dispatch_event["skill_step_id"] = skill_step_id
+        self.events.publish("action_dispatch", dispatch_event, mission_id=mission_id)
         if control is not None:
             control.checkpoint()
         feedback = self.driver.send_command(command)

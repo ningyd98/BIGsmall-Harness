@@ -253,6 +253,7 @@ input::placeholder, textarea::placeholder { color: #8796a3; }
 .session-actions { display: grid; gap: 7px; border-bottom: 1px solid var(--border-soft); }
 .timeline { display: grid; gap: 0; padding: 9px 15px 15px 24px; }
 .timeline > li { position: relative; display: grid; gap: 5px; padding: 8px 0 8px 14px; border-left: 1px solid #3c535f; }
+.timeline > li:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
 .timeline > li::before { content: ""; position: absolute; left: -4px; top: 14px; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); }
 .timeline time { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 

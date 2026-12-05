@@ -71,6 +71,7 @@ def test_registry_loads_decorated_entry_point(monkeypatch: pytest.MonkeyPatch) -
     assert [spec.name for spec in registry.list()] == ["inspect"]
     assert registry.get("inspect").implementation is inspect
     assert registry.get("inspect").spec.requires_hitl
+    assert registry.discover() == ()
     with pytest.raises(ValueError, match="already registered"):
         registry.register(inspect)
 

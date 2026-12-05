@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from bigsmall_harness.app import AppSpec, EmbodiedApp
+from bigsmall_harness.app.events import read_session_events
 from bigsmall_harness.drivers import DriverRegistry
 from bigsmall_harness.models import ModelGateway
 from bigsmall_harness.schemas import ActionPayload
@@ -58,6 +59,14 @@ def test_skill_fast_loop_uses_studio_motion_guard(
         assert entry["fast_hz"] == 20
         if status == "SUCCEEDED":
             assert entry["metrics"]["fast_steps"] >= 1
+            dispatched = [
+                event
+                for event in read_session_events(app.events.session_dir / "events.jsonl")
+                if event.type == "action_dispatch" and event.mission_id == mission.mission_id
+            ]
+            assert dispatched and {event.payload["skill_step_id"] for event in dispatched} == {
+                "debug"
+            }
         else:
             assert entry["metrics"] is None
         obs = app.sensors.latest()

@@ -1,0 +1,570 @@
+{
+  "$defs": {
+    "ActionPayload": {
+      "additionalProperties": false,
+      "description": "Unified dual-track action payload (skills, EEF poses, chunks, or safe CaP).",
+      "properties": {
+        "action_id": {
+          "minLength": 1,
+          "title": "Action Id",
+          "type": "string"
+        },
+        "allowed_error_m": {
+          "default": 0.012,
+          "exclusiveMinimum": 0.0,
+          "title": "Allowed Error M",
+          "type": "number"
+        },
+        "chunk": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Chunk",
+          "type": "array"
+        },
+        "code_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code Source"
+        },
+        "command_seq": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Command Seq",
+          "type": "integer"
+        },
+        "delta_pose": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delta Pose"
+        },
+        "effects": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "expected_duration_s": {
+          "default": 1.0,
+          "minimum": 0.0,
+          "title": "Expected Duration S",
+          "type": "number"
+        },
+        "hold_duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hold Duration S"
+        },
+        "irreversible": {
+          "default": false,
+          "title": "Irreversible",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "skill",
+            "eef_pose",
+            "directional_delta",
+            "action_chunk",
+            "code_as_policy",
+            "hold",
+            "observe",
+            "stop"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "ordinary_ttl_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Ordinary Ttl S",
+          "type": "number"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "plan_version": {
+          "default": 1,
+          "minimum": 0,
+          "title": "Plan Version",
+          "type": "integer"
+        },
+        "preconditions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Preconditions",
+          "type": "array"
+        },
+        "skill_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Name"
+        },
+        "source_context_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Context Hash"
+        },
+        "source_observation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Observation Id"
+        },
+        "step_id": {
+          "default": "step-0",
+          "minLength": 1,
+          "title": "Step Id",
+          "type": "string"
+        },
+        "target_object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Object"
+        },
+        "target_pose": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Pose"
+        }
+      },
+      "required": [
+        "action_id",
+        "kind"
+      ],
+      "title": "ActionPayload",
+      "type": "object"
+    },
+    "CameraFramePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "calibration_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calibration Version"
+        },
+        "camera_id": {
+          "minLength": 1,
+          "title": "Camera Id",
+          "type": "string"
+        },
+        "camera_to_world": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera To World"
+        },
+        "depth_float32_base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Depth Float32 Base64"
+        },
+        "height": {
+          "maximum": 2048,
+          "minimum": 1,
+          "title": "Height",
+          "type": "integer"
+        },
+        "intrinsics": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intrinsics"
+        },
+        "rgb_png_base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rgb Png Base64"
+        },
+        "width": {
+          "maximum": 2048,
+          "minimum": 1,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "camera_id",
+        "width",
+        "height"
+      ],
+      "title": "CameraFramePayload",
+      "type": "object"
+    },
+    "ObservationPayload": {
+      "additionalProperties": false,
+      "description": "Online-only observation surface. Ground-truth fields are structurally excluded.",
+      "properties": {
+        "active_effects": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Active Effects",
+          "type": "object"
+        },
+        "available_sensors": {
+          "default": [
+            "overhead_rgbd",
+            "proprio"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Available Sensors",
+          "type": "array"
+        },
+        "calibration_version": {
+          "default": "cal-v1",
+          "minLength": 1,
+          "title": "Calibration Version",
+          "type": "string"
+        },
+        "cameras": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CameraFramePayload"
+          },
+          "title": "Cameras",
+          "type": "array"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "clock_domain": {
+          "default": "SIM_TIME_V1",
+          "enum": [
+            "WALL_TIME_V1",
+            "SIM_TIME_V1",
+            "MONO_REALTIME_V1"
+          ],
+          "title": "Clock Domain",
+          "type": "string"
+        },
+        "context_hash": {
+          "minLength": 1,
+          "title": "Context Hash",
+          "type": "string"
+        },
+        "episode_id": {
+          "minLength": 1,
+          "title": "Episode Id",
+          "type": "string"
+        },
+        "estop_engaged": {
+          "default": false,
+          "title": "Estop Engaged",
+          "type": "boolean"
+        },
+        "gripper_open": {
+          "default": true,
+          "title": "Gripper Open",
+          "type": "boolean"
+        },
+        "identity_status": {
+          "default": "CONFIRMED",
+          "enum": [
+            "CONFIRMED",
+            "UNKNOWN",
+            "INVALID"
+          ],
+          "title": "Identity Status",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "observation_id": {
+          "minLength": 1,
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "sensor_status": {
+          "default": "VALID",
+          "enum": [
+            "VALID",
+            "UNKNOWN",
+            "INVALID"
+          ],
+          "title": "Sensor Status",
+          "type": "string"
+        },
+        "sim_time_s": {
+          "minimum": 0.0,
+          "title": "Sim Time S",
+          "type": "number"
+        },
+        "step_index": {
+          "minimum": 0,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "tcp_pose": {
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 6,
+          "minItems": 6,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Tcp Pose",
+          "type": "array"
+        },
+        "wall_time_s": {
+          "minimum": 0.0,
+          "title": "Wall Time S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "observation_id",
+        "episode_id",
+        "step_index",
+        "sim_time_s",
+        "wall_time_s",
+        "context_hash"
+      ],
+      "title": "ObservationPayload",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ActionPayload"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "action_chunk": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ActionPayload"
+      },
+      "maxItems": 256,
+      "title": "Action Chunk",
+      "type": "array"
+    },
+    "complete_after_action": {
+      "default": false,
+      "title": "Complete After Action",
+      "type": "boolean"
+    },
+    "confidence": {
+      "default": 1.0,
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "done": {
+      "default": false,
+      "title": "Done",
+      "type": "boolean"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error Code"
+    },
+    "inference_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Inference Ms",
+      "type": "number"
+    },
+    "source_observation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObservationPayload"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "title": "PolicyStepOutput",
+  "type": "object"
+}

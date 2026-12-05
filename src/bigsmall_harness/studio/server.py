@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import shutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -211,12 +214,77 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
             ]
         }
 
+    @app.get("/api/sessions/{session_id}/inspect")
+    def inspect(session_id: str) -> dict[str, Any]:
+        from bigsmall_harness.replay.session_replay import inspect_session
+
+        result = inspect_session(session_file(session_id).parent)
+        return {key: value for key, value in result.items() if key != "timeline"}
+
+    @app.post("/api/sessions/{session_id}/sim-repro")
+    def sim_repro(session_id: str) -> dict[str, Any]:
+        from bigsmall_harness.replay.session_replay import reproduce_session
+
+        result = reproduce_session(
+            session_file(session_id).parent,
+            embodied_app.spec.session_root,
+            app_spec=embodied_app.spec,
+        )
+        embodied_app.events.publish(
+            "replay_completed",
+            {"source_session_id": session_id, "session_id": result["session_id"]},
+        )
+        return result
+
+    def export_directory(session_id: str) -> tuple[Path, Path]:
+        path = session_file(session_id)
+        root = (path.parent / "exports").resolve()
+        if not root.is_relative_to(path.parent) or root == path.parent:
+            raise HTTPException(status_code=409, detail="会话导出目录无效")
+        directory = root / uuid4().hex
+        directory.mkdir(parents=True, exist_ok=False)
+        return path, directory
+
+    @app.post("/api/sessions/{session_id}/export-lerobot")
+    def export_dataset(session_id: str) -> FileResponse:
+        from bigsmall_harness.replay.lerobot_export import export_lerobot
+
+        source, work = export_directory(session_id)
+        try:
+            with TemporaryDirectory(prefix="bigsmall-lerobot-") as scratch:
+                dataset = export_lerobot([source.parent], Path(scratch) / "dataset")
+                result = shutil.make_archive(str(work / "lerobot"), "zip", root_dir=dataset)
+        except Exception:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        return FileResponse(
+            result, filename=f"bigsmall-{session_id}-lerobot.zip", media_type="application/zip"
+        )
+
+    @app.post("/api/sessions/{session_id}/reflect")
+    def reflect(session_id: str) -> FileResponse:
+        from bigsmall_harness.replay.reflection import write_reflection
+
+        source, work = export_directory(session_id)
+        try:
+            result = work / "reflection.md"
+            with TemporaryDirectory(prefix="bigsmall-reflection-") as scratch:
+                report = write_reflection([source.parent], Path(scratch) / "reflection.md")
+                shutil.copyfile(report, result)
+        except Exception:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        return FileResponse(
+            result, filename=f"bigsmall-{session_id}-reflection.md", media_type="text/markdown"
+        )
+
     @app.post("/api/sessions/{session_id}/export-rerun")
     def rerun(session_id: str) -> FileResponse:
-        path = session_file(session_id)
+        path, work = export_directory(session_id)
         try:
-            result = export_session_rerun(path, path.parent / "exports" / "session.rrd")
+            result = export_session_rerun(path, work / "session.rrd")
         except ImportError as exc:
+            shutil.rmtree(work, ignore_errors=True)
             raise HTTPException(status_code=503, detail="请安装观测依赖后导出 Rerun 文件") from exc
         return FileResponse(
             result, filename=f"bigsmall-{session_id}.rrd", media_type="application/octet-stream"
@@ -224,8 +292,8 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
 
     @app.post("/api/sessions/{session_id}/export-html")
     def export_html(session_id: str) -> FileResponse:
-        path = session_file(session_id)
-        result = export_session_html(path, path.parent / "exports" / "session.html")
+        path, work = export_directory(session_id)
+        result = export_session_html(path, work / "session.html")
         return FileResponse(result, filename=f"bigsmall-{session_id}.html", media_type="text/html")
 
     @app.websocket("/ws/events")

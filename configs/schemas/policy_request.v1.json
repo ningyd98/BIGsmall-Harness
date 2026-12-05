@@ -1,0 +1,548 @@
+{
+  "$defs": {
+    "CameraFramePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "calibration_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calibration Version"
+        },
+        "camera_id": {
+          "minLength": 1,
+          "title": "Camera Id",
+          "type": "string"
+        },
+        "camera_to_world": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera To World"
+        },
+        "depth_float32_base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Depth Float32 Base64"
+        },
+        "height": {
+          "maximum": 2048,
+          "minimum": 1,
+          "title": "Height",
+          "type": "integer"
+        },
+        "intrinsics": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intrinsics"
+        },
+        "rgb_png_base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rgb Png Base64"
+        },
+        "width": {
+          "maximum": 2048,
+          "minimum": 1,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "camera_id",
+        "width",
+        "height"
+      ],
+      "title": "CameraFramePayload",
+      "type": "object"
+    },
+    "EntityState": {
+      "additionalProperties": false,
+      "properties": {
+        "bbox_2d": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bbox 2D"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "entity_id": {
+          "minLength": 1,
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "observed_at_s": {
+          "minimum": 0.0,
+          "title": "Observed At S",
+          "type": "number"
+        },
+        "position_m": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position M"
+        },
+        "position_uncertainty_m": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Position Uncertainty M",
+          "type": "number"
+        },
+        "source_camera": {
+          "minLength": 1,
+          "title": "Source Camera",
+          "type": "string"
+        },
+        "velocity_m_s": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Velocity M S",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity_id",
+        "label",
+        "confidence",
+        "observed_at_s",
+        "source_camera"
+      ],
+      "title": "EntityState",
+      "type": "object"
+    },
+    "ObservationPayload": {
+      "additionalProperties": false,
+      "description": "Online-only observation surface. Ground-truth fields are structurally excluded.",
+      "properties": {
+        "active_effects": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Active Effects",
+          "type": "object"
+        },
+        "available_sensors": {
+          "default": [
+            "overhead_rgbd",
+            "proprio"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Available Sensors",
+          "type": "array"
+        },
+        "calibration_version": {
+          "default": "cal-v1",
+          "minLength": 1,
+          "title": "Calibration Version",
+          "type": "string"
+        },
+        "cameras": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CameraFramePayload"
+          },
+          "title": "Cameras",
+          "type": "array"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "clock_domain": {
+          "default": "SIM_TIME_V1",
+          "enum": [
+            "WALL_TIME_V1",
+            "SIM_TIME_V1",
+            "MONO_REALTIME_V1"
+          ],
+          "title": "Clock Domain",
+          "type": "string"
+        },
+        "context_hash": {
+          "minLength": 1,
+          "title": "Context Hash",
+          "type": "string"
+        },
+        "episode_id": {
+          "minLength": 1,
+          "title": "Episode Id",
+          "type": "string"
+        },
+        "estop_engaged": {
+          "default": false,
+          "title": "Estop Engaged",
+          "type": "boolean"
+        },
+        "gripper_open": {
+          "default": true,
+          "title": "Gripper Open",
+          "type": "boolean"
+        },
+        "identity_status": {
+          "default": "CONFIRMED",
+          "enum": [
+            "CONFIRMED",
+            "UNKNOWN",
+            "INVALID"
+          ],
+          "title": "Identity Status",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "observation_id": {
+          "minLength": 1,
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "sensor_status": {
+          "default": "VALID",
+          "enum": [
+            "VALID",
+            "UNKNOWN",
+            "INVALID"
+          ],
+          "title": "Sensor Status",
+          "type": "string"
+        },
+        "sim_time_s": {
+          "minimum": 0.0,
+          "title": "Sim Time S",
+          "type": "number"
+        },
+        "step_index": {
+          "minimum": 0,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "tcp_pose": {
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 6,
+          "minItems": 6,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Tcp Pose",
+          "type": "array"
+        },
+        "wall_time_s": {
+          "minimum": 0.0,
+          "title": "Wall Time S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "observation_id",
+        "episode_id",
+        "step_index",
+        "sim_time_s",
+        "wall_time_s",
+        "context_hash"
+      ],
+      "title": "ObservationPayload",
+      "type": "object"
+    },
+    "PolicyGoal": {
+      "additionalProperties": false,
+      "properties": {
+        "subgoal": {
+          "minLength": 1,
+          "title": "Subgoal",
+          "type": "string"
+        },
+        "target_object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Object"
+        },
+        "target_pose": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Pose"
+        }
+      },
+      "required": [
+        "subgoal"
+      ],
+      "title": "PolicyGoal",
+      "type": "object"
+    },
+    "WorldState": {
+      "additionalProperties": false,
+      "properties": {
+        "clock_domain": {
+          "enum": [
+            "WALL_TIME_V1",
+            "SIM_TIME_V1",
+            "MONO_REALTIME_V1"
+          ],
+          "title": "Clock Domain",
+          "type": "string"
+        },
+        "entities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EntityState"
+          },
+          "title": "Entities",
+          "type": "object"
+        },
+        "geometric_error_bound_m": {
+          "default": 0.0021,
+          "minimum": 0.0,
+          "title": "Geometric Error Bound M",
+          "type": "number"
+        },
+        "motion_bound_m_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Motion Bound M S",
+          "type": "number"
+        },
+        "observation_id": {
+          "minLength": 1,
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "predicates": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Predicates",
+          "type": "object"
+        },
+        "proprio": {
+          "additionalProperties": true,
+          "title": "Proprio",
+          "type": "object"
+        },
+        "state_id": {
+          "minLength": 1,
+          "title": "State Id",
+          "type": "string"
+        },
+        "timestamp_s": {
+          "minimum": 0.0,
+          "title": "Timestamp S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "state_id",
+        "clock_domain",
+        "timestamp_s",
+        "observation_id"
+      ],
+      "title": "WorldState",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Expose camera frames, typed proprioception and online scene estimates.",
+  "properties": {
+    "goal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyGoal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "observation": {
+      "$ref": "#/$defs/ObservationPayload"
+    },
+    "task_text": {
+      "minLength": 1,
+      "title": "Task Text",
+      "type": "string"
+    },
+    "world_state": {
+      "$ref": "#/$defs/WorldState"
+    }
+  },
+  "required": [
+    "observation",
+    "world_state",
+    "task_text"
+  ],
+  "title": "PolicyRequest",
+  "type": "object"
+}

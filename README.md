@@ -1,183 +1,100 @@
-# BIGsmall-Harness
+# BIGsmall-Harness：开源通用具身智能应用框架
 
-**面向云边协同具身智能体的通用运行时、中间件与多后端评测框架（Harness）。**
+**v1.0.0-alpha.1** · Python 3.12 · Apache-2.0
 
-本项目对标商汤开源框架 [`OpenSenseNova/SenseNova-RoboRSI`](https://github.com/OpenSenseNova/SenseNova-RoboRSI) 的分层交互协议、工具沙箱、哈希冻结 ICL 知识包与评测体系，并原生内建 **BIGsmall** 针对真实云边协同控制场景的四大核心能力：
+BIGsmall-Harness 把本体驱动、在线感知、技能编排和快环策略组合成可常驻运行的具身应用。通过中文 Web Studio 下发任务、审批动作、观察多视角画面和回放会话。首个官方样板是桌面机械臂智能工作站，用 CPU 即可完整演示扫描、定位、接近、抓取和搬运放置。
 
-1. **非暂停世界时钟（`SIM_TIME_V1` + `NetworkInjector`）**：云端模型推理与网络 RTT/丢包等待期间，物理仿真世界持续推进（真实执行 `hold()` 步进），而非暂停等待，直面动态世界中的时延与状态漂移问题。
-2. **G3 观测-规划一致性门控（`ConsistencyGateMiddleware`）**：基于动作完成时刻的综合误差上界（几何定位误差 + 动态速度 × 观测陈旧度与执行时长），支持 `full`、`b3`、`no_uncertainty`、`no_time_validity` 四种消融模式。
-3. **G4 效果依赖账本与局部恢复（`EffectRecoveryMiddleware`）**：通过 `CompletedActionLedger` 严格记录物理已验证的提交效果（保证 `completed_resubmissions == 0`），并在失败时由 `EffectDependencyPlanner` 仅重规划最小局部 DAG 子图，避免全盘重来。
-4. **确定性安全护栏与硬件锁定（`SafetyShieldMiddleware` & `HardwareExecutionGate`）**：不可绕过的工作空间、速度、单步增量与急停约束；真机运动下发默认处于 `LOCKED` 状态，`SIM_TIME_V1` 禁止接入任何真机入口。
+## 与现有生态的关系
 
----
+| 生态 | 主要能力 | BIGsmall-Harness 如何接入 |
+| --- | --- | --- |
+| [ROS 2 / MoveIt 2](https://moveit.picknik.ai/main/index.html) | 机器人通信与运动规划 | 复用 ROS 2 Jazzy 的规划链路，在应用层增加模型编排、快慢环、G3/G4 与上线门禁 |
+| [LeRobot](https://github.com/huggingface/lerobot) / [OpenVLA](https://github.com/openvla/openvla) | 策略训练、部署与推理 | 将推理服务通过 HTTP 适配为 `FastPolicy`，纳入长流程技能编排、安全约束和回放 |
+| [SenseNova-RoboRSI](https://github.com/OpenSenseNova/SenseNova-RoboRSI) | 具身智能体构建、评测与迭代 | 借鉴冻结 ICL、只读工具与隔离协议，并将这些机制接入常驻应用与 Sim-to-Real 分级验证 |
 
-## 核心特性
+## 三分钟启动桌面机械臂工作站
 
-- **零 Docker 跨环境进程隔离**：通过 `SubprocessBenchmarkHost`（独立 OS 进程组 + Bearer Token 本地回环 HTTP + `InteractionEnvelopeV1` 协议）桥接不同 Python/Conda/Omniverse 运行时，从进程边界上杜绝真值泄露。
-- **零真值泄露双保险**：运行时隔离 + 静态 AST 审计（`dev leak-audit`），确保在线观测、门控、规划器与工具层绝不访问任何仿真器真值字段。
-- **双轨动作原语与安全代码沙箱**：同时支持高层语义技能（`skill`）与底层连续控制（`eef_pose`、`directional_delta`、`action_chunk`、`code_as_policy`、`hold`、`observe`、`stop`）；`SafeCodeSandbox` 仅允许安全子集（`math` / `numpy`）并静态拦截非法符号。
-- **哈希冻结 ICL 知识包**：支持确定性、无时间戳的 SHA-256 知识包构建、校验、实例化与演进快照（`parent_manifest_sha256` 溯源链），配套 `@readonly` 只读工具集与 stdio JSON-RPC 2.0 MCP 服务。
-- **统一评测、可比性审计与轨迹可视化**：内置 `--dry-run` 预演、`--resume-from` 断点续跑、`ComparisonPolicy` 公平对比校验、Wilson 95% 置信区间汇总表、离线 HTML 审查页与 Rerun（`.rrd`）3D/时序回放。
+在仓库根目录执行。已有开发环境时可跳过依赖安装。默认使用 `fake_arm` 和内置中文任务路由，无需 GPU、模型服务或 API 密钥。
 
----
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  -e '.[dev,studio,observability]'
+app_dir=apps/tabletop_arm_workstation
+./scripts/bigsmall-harness app run --app "$app_dir/app.yaml" '扫描工作台'
+./scripts/bigsmall-harness studio --app "$app_dir/app.yaml"
+```
 
-## 系统架构
+扫描任务应返回 `SUCCEEDED`。保持 Studio 运行，打开 [本机工作站](http://127.0.0.1:7860)。
+
+1. 在「任务控制台」查看实时相机，提交「把目标物体搬到目标区」。
+2. 抓取进入等待审批时，在「人工介入与安全」核对动作并批准。
+3. 回到「任务控制台」查看放置结果，在「会话与回放」查看事件时间线。
+
+可用同一应用切换 MuJoCo Franka、LIBERO、Isaac Sim、MoveIt 规划演练或锁定硬件替身。具体任务、运行时和扰动演练见 [样板应用教程](apps/tabletop_arm_workstation/README.md)。
+
+## 十层架构
 
 ```mermaid
 flowchart TB
-    subgraph Agent["智能体运行时 (EmbodiedAgent)"]
-        CE["ContextEngine<br/>滚动历史压缩"]
-        PL["Planner<br/>OpenAI兼容 / 脚本 / Hold"]
-        EF["EdgeFeedbackVerifier<br/>边端视觉反馈子代理"]
-        TK["Toolkit & SafeCodeSandbox<br/>@readonly / MCP / ICL 只读工具"]
-    end
-
-    subgraph MW["BIGsmall 五层实时中间件链"]
-        WC["1. WorldClockMiddleware<br/>SIM_TIME_V1 + 网络 RTT/丢包注入"]
-        CG["2. ConsistencyGateMiddleware<br/>G3 观测-规划一致性门控"]
-        ER["3. EffectRecoveryMiddleware<br/>G4 已完成账本 + 局部 DAG 恢复"]
-        SS["4. SafetyShieldMiddleware<br/>工作空间/速度/急停硬护栏"]
-        CS["5. CloudEdgeSchedulerMiddleware<br/>PCSC / ETEAC / AUTO + 预算控制"]
-        WC --> CG --> ER --> SS --> CS
-    end
-
-    subgraph Proto["隔离传输边界 (InteractionEnvelopeV1 + Bearer HTTP)"]
-        HOST["SubprocessBenchmarkHost<br/>独立进程组 / 零真值泄露边界"]
-    end
-
-    subgraph Envs["多后端适配器 (Env Registry)"]
-        E1["fake_manipulation<br/>零 GPU 离线 CI"]
-        E2["libero<br/>Py 3.11 隔离环境"]
-        E3["bigsmall_franka<br/>MuJoCo EGL"]
-        E4["ros2_moveit_dry_run<br/>ROS 2 Jazzy 仅规划"]
-        E5["isaac_franka<br/>Isaac Sim 6.0 + 显存守卫"]
-    end
-
-    Agent --> MW --> Proto --> Envs
+    UI["1 · 控制面 · Web Studio / CLI"]
+    APP["2 · 应用运行时 · EmbodiedApp / 任务队列 / HITL"]
+    AGENT["3 · 慢环规划 · EmbodiedAgent / ModelGateway"]
+    SKILL["4 · 技能与工具 · Skill DAG / 冻结 ICL / MCP"]
+    POLICY["5 · 快环策略 · FastPolicy / VLA / 视觉伺服"]
+    PERCEPTION["6 · 在线感知 · SensorBus / WorldState"]
+    MW["7 · 实时中间件 · 世界时钟 / G3 / G4 / SafetyShield / 云边调度"]
+    SCHEMA["8 · 核心与协议 · 双时钟域 / Schema / 隔离传输"]
+    DRIVER["9 · 本体驱动 · HAL / 仿真 / ROS 2 / 硬件插件"]
+    REPLAY["10 · 验证和回放 · Benchmark / Replay / 数据集导出"]
+    UI --> APP
+    APP --> AGENT --> SKILL --> MW
+    AGENT --> POLICY --> MW
+    DRIVER --> PERCEPTION
+    PERCEPTION --> AGENT
+    PERCEPTION --> POLICY
+    MW --> SCHEMA --> DRIVER
+    APP --> REPLAY
+    DRIVER --> REPLAY
+    REPLAY --> UI
 ```
 
----
+System 2 慢环（0.2–2 Hz）分解任务、组织技能与重规划。System 1 快环（10–50 Hz）消费在线观测和当前子目标，输出逐步校验的控制动作。G3 根据观测陈旧度、执行时长和几何误差拦截过期规划。G4 根据已提交的物理效果恢复受影响的技能子图，并跟踪 `completed_resubmissions`。仿真可用 `SIM_TIME_V1` 和显式 `hold()` 在模型延迟期间推进世界。
 
-## 支持的多后端与运行环境
+[驱动与策略指南](docs/drivers-and-policies.md)覆盖四类硬件插件、ROS 2 规划桥、LeRobot/OpenVLA 适配协议及离线策略模拟器。第三方 Driver、Skill、Policy 可通过 Python entry point 注册。
 
-所有运行时路径与显存互斥策略统一声明在 [`configs/runtimes.yaml`](configs/runtimes.yaml)：
+## Sim-to-Real 与离线回归
 
-| 基准标识（`benchmark`） | 运行时 Profile | 默认传输方式 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `fake_manipulation` | `core_harness`（Python 3.12） | `inprocess` | 确定性零 GPU 离线测试替身，用于快速单测与 CI |
-| `libero` | `libero`（独立 Python 3.11 `.envs/libero`） | `subprocess` | LIBERO / LIBERO-PRO / LIBERO-Long++ 多步桌面操作基准 |
-| `bigsmall_franka` | `bigsmall_mujoco`（同级 `../BIGsmall`） | `subprocess` | Franka Panda MuJoCo EGL 桌面 RGB-D 仿真基准 |
-| `ros2_moveit_dry_run` | `ros2_moveit`（ROS 2 Jazzy + MoveIt 2） | `inprocess` | 仅规划无碰撞安全演练（严格保证 `sent_to_hardware=false`） |
-| `isaac_franka` | `isaac_sim`（NVIDIA Isaac Sim 6.0） | `inprocess` | 跨后端无头 GPU 物理验证，内置 16 GB 显存冲突守卫 |
+| 阶段 | 用途 |
+| --- | --- |
+| `simulation` | 仿真运行，默认真机锁定 |
+| `shadow` | 真实观测影子模式，只读验证 |
+| `dry_run` | 规划预演或硬件替身，保持真机锁定 |
+| `supervised` | 在现场门禁满足后逐项人工监督 |
+| `guarded_auto` | 在现场门禁满足后有限自动运行，并校验不超过 500 ms 的急停看门狗 |
 
----
+发布版默认 `REAL_MOTION_DISPATCH_ENABLED=false`、`HardwareExecutionGate=LOCKED`。真机入口仅接受 `MONO_REALTIME_V1`。慢环、快环、技能、Studio 点动与 REST 控制均经过确定性 `SafetyShield`。[Sim-to-Real 安全规范](docs/sim-to-real-safety.md)
 
-## 快速开始
-
-### 1. 安装主控环境与质量体检
+既有 `bench` 和 Exp 6 矩阵继续用于 Sim-in-the-Loop 故障注入、同条件对比、发布回归和轨迹审查。应用会话可用 `replay inspect` 检查，使用 `replay sim-repro` 在仿真中重跑，使用 `replay export-lerobot` 导出训练轨迹，使用 `replay reflect` 生成待审阅的 ICL 反思草稿。[基准评测指南](docs/evaluation.md) · [回放与 ICL 指南](docs/icl-and-agents.md)
 
 ```bash
-# 创建主控虚拟环境（Python >= 3.12）并安装依赖
-python3.12 -m venv .venv
-.venv/bin/pip install -e ".[dev,observability]"
-
-# 运行跨平台环境体检与安全边界检查
-./scripts/bigsmall-harness env doctor
-
-# 运行全套静态质量检查（Ruff 格式化/Lint + 严格 Mypy + AST 零真值泄露审计）
-./scripts/bigsmall-harness dev check
-
-# 运行自动化测试套件
-.venv/bin/pytest -v
-```
-
-### 2. 配置 LIBERO 隔离环境（可选，用于 Exp 6）
-
-```bash
-# 一键安装独立 Python 3.11 环境（MuJoCo 3.1.6 / robosuite 1.4.1 / LIBERO 0.1.1）并拉取固定版本资产
-bash benchmarks/libero/setup_libero_env.sh
-```
-
-### 3. 预览并运行 Exp 6（LIBERO 非暂停世界时钟 4 组对照矩阵）
-
-```bash
-# 查看所有已注册的基准后端
 ./scripts/bigsmall-harness bench list
-
-# 无成本预演：验证 LIBERO 隔离进程、任务枚举与配置 SHA-256 指纹
-./scripts/bigsmall-harness bench eval \
-  --agent-matrix configs/matrices/exp6_libero_world_clock.yaml \
-  --results-root results/exp6 \
-  --run-id dry-check \
-  --dry-run
-
-# 正式运行（需先设置云端 API 或本地 Ollama 兼容端点）
-export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"   # 或云端 OpenAI 兼容地址
-export OPENAI_API_KEY="ollama"                       # 或对应 API Key
-
-./scripts/bigsmall-harness bench eval \
-  --agent-matrix configs/matrices/exp6_libero_world_clock.yaml \
-  --results-root results/exp6 \
-  --run-id run-01
-
-# 汇总生成含 Wilson 95% 置信区间的 Markdown / JSON 评测报告
-./scripts/bigsmall-harness bench matrix-report \
-  --results-root results/exp6 \
-  --run-id run-01 \
-  --output-md results/exp6/run-01/report.md
+./scripts/bigsmall-harness dev check
+./scripts/bigsmall-harness safety verify-shield
 ```
 
----
+## 中文文档
 
-## CLI 命令总览
+| 文档 | 内容 |
+| --- | --- |
+| [快速上手](docs/getting-started.md) | 安装、体检、离线测试与可选运行时 |
+| [系统架构](docs/architecture.md) | 十层职责、数据流、隔离边界与协议 |
+| [开发具身应用](docs/app-development.md) | 脚手架、配置、技能 DAG 与任务控制 |
+| [驱动与策略](docs/drivers-and-policies.md) | 仿真、MoveIt、硬件插件和快慢双环 |
+| [Web Studio](docs/web-studio.md) | 六个工作区、会话回放、API 与前端开发 |
+| [Sim-to-Real 安全](docs/sim-to-real-safety.md) | 五级门禁、时钟域、安全边界与验证 |
+| [插件开发](docs/plugin-guide.md) | Driver、Skill、Policy 的实现与注册 |
+| [基准评测](docs/evaluation.md) | 离线回归、Exp 6、可比性检查和轨迹 |
+| [ICL 与智能体](docs/icl-and-agents.md) | 冻结知识、工具、沙箱、MCP 与会话数据飞轮 |
 
-统一入口脚本为 `./scripts/bigsmall-harness`（也可在激活 `.venv` 后直接调用 `bigsmall-harness`）：
-
-| 命令组 | 常用子命令 | 作用 |
-| :--- | :--- | :--- |
-| `env` | `doctor`、`profile` | 检查各隔离运行时、GPU/磁盘状态与硬件安全边界；输出 profile 环境变量 |
-| `bench` | `list`、`serve`、`eval`、`status`、`compare`、`trajectory`、`rerun`、`matrix-report` | 管理基准服务、运行单测/矩阵评测、可比性对比、导出 HTML 与 Rerun 轨迹、生成汇总报告 |
-| `icl` | `build`、`verify`、`inspect`、`materialize`、`snapshot` | 构建、校验、查看、实例化与版本化快照哈希冻结 ICL 知识包 |
-| `agent` | `mcp-serve` | 启动标准只读工具集的 stdio JSON-RPC 2.0 MCP 服务 |
-| `dev` | `check`、`leak-audit`、`freeze`、`schemas` | 执行 Ruff/Mypy/AST 零真值泄露检查、生成目录冻结清单、导出 v1 JSON Schema |
-| `safety` | `verify-shield`、`status` | 校验 `SafetyShield` 物理极限与 `HardwareExecutionGate` 锁定状态 |
-
----
-
-## 仓库目录结构
-
-```text
-BIGsmall-Harness/
-├── README.md                      # 项目总览（中文）
-├── docs/                          # 专题中文文档
-│   ├── getting-started.md         # 环境搭建、隔离运行时与排错指南
-│   ├── architecture.md            # 系统架构、协议契约与五层中间件设计
-│   ├── evaluation.md              # 评测流程、Exp 6 实验矩阵与轨迹可视化
-│   └── icl-and-agents.md          # ICL 冻结知识包、沙箱工具、MCP 与安全红线
-├── benchmarks/libero/             # LIBERO 独立 Python 3.11 环境可复现安装脚本
-├── configs/
-│   ├── runtimes.yaml              # 多后端隔离运行时与 16 GB 显存互斥策略
-│   ├── agents/                    # Agent 配置文件（离线/脚本/Exp 6 四组对照）
-│   ├── matrices/                  # 实验矩阵配置（exp6_libero_world_clock.yaml）
-│   └── schemas/                   # 自动导出的 v1 规范 JSON Schema
-├── scripts/bigsmall-harness       # 统一 CLI 启动脚本
-├── src/bigsmall_harness/          # 核心源码（core / schemas / protocols / middleware / tools / runtime / icl / envs / evaluation / devtools）
-└── tests/                         # 单元与跨进程集成测试套件
-```
-
----
-
-## 文档导航
-
-- [快速上手与环境配置指南](docs/getting-started.md)：主控环境、LIBERO 隔离环境、跨仓桥接、国内镜像加速与 `env doctor` 排错
-- [系统架构、协议与中间件设计](docs/architecture.md)：7 层解耦架构、`InteractionEnvelopeV1`、零真值泄露边界与五层中间件数学约束
-- [基准评测、Exp 6 矩阵与轨迹可视化](docs/evaluation.md)：矩阵评测、断点续跑、`ComparisonPolicy`、Wilson 95% CI 报告与 HTML/Rerun 回放
-- [ICL 冻结知识包、工具沙箱与安全红线](docs/icl-and-agents.md)：SHA-256 知识包生命周期、`SafeCodeSandbox`、MCP 服务与硬件锁定规范
-
----
-
-## 安全红线说明
-
-- 本仓库默认且强制运行于仿真模式（`RUNTIME_PROFILE=simulation`、`REAL_MOTION_DISPATCH_ENABLED=false`、`HardwareExecutionGate=LOCKED`）。
-- MoveIt 2 适配器仅执行无碰撞规划验证（`sent_to_hardware=false`、`direct_moveit_execute_called=false`），不会向实体机械臂发送任何控制指令。
-- 所有仿真时钟策略（`SIM_TIME_V1`）在真机入口处一律拒绝，避免时间域混淆引发物理风险。
+[贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

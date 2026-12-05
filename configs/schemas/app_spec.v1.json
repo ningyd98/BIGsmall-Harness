@@ -1,0 +1,480 @@
+{
+  "$defs": {
+    "DriverSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "kwargs": {
+          "additionalProperties": true,
+          "title": "Kwargs",
+          "type": "object"
+        },
+        "name": {
+          "default": "fake_arm",
+          "title": "Name",
+          "type": "string"
+        },
+        "seed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "enum": [
+                "inprocess",
+                "subprocess"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transport"
+        }
+      },
+      "title": "DriverSpec",
+      "type": "object"
+    },
+    "HitlSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "require_all_actions": {
+          "default": false,
+          "title": "Require All Actions",
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "title": "Timeout S",
+          "type": "number"
+        }
+      },
+      "title": "HitlSpec",
+      "type": "object"
+    },
+    "MiddlewareSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_simulation_hold_s": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Approval Simulation Hold S",
+          "type": "number"
+        },
+        "collaboration_mode": {
+          "default": "ETEAC",
+          "enum": [
+            "PCSC",
+            "ETEAC",
+            "AUTO",
+            "CLOUD_ONLY"
+          ],
+          "title": "Collaboration Mode",
+          "type": "string"
+        },
+        "gate_mode": {
+          "default": "full",
+          "enum": [
+            "full",
+            "b3",
+            "no_uncertainty",
+            "no_time_validity"
+          ],
+          "title": "Gate Mode",
+          "type": "string"
+        },
+        "max_cloud_calls": {
+          "default": 20,
+          "minimum": 0,
+          "title": "Max Cloud Calls",
+          "type": "integer"
+        },
+        "max_local_retries": {
+          "default": 2,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Local Retries",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "default": 500000,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "network_loss_rate": {
+          "default": 0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Network Loss Rate",
+          "type": "number"
+        },
+        "network_rtt_ms": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Network Rtt Ms",
+          "type": "number"
+        },
+        "pause_world_during_thinking": {
+          "default": false,
+          "title": "Pause World During Thinking",
+          "type": "boolean"
+        }
+      },
+      "title": "MiddlewareSpec",
+      "type": "object"
+    },
+    "MissionRoute": {
+      "additionalProperties": false,
+      "properties": {
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Keywords",
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/SkillStep"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "keywords",
+        "steps"
+      ],
+      "title": "MissionRoute",
+      "type": "object"
+    },
+    "ModelProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "api_key_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key Env"
+        },
+        "base_url": {
+          "default": "",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "max_latency_ms": {
+          "default": 5000.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Max Latency Ms",
+          "type": "number"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "openai_compatible",
+            "ollama",
+            "vllm",
+            "offline"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "cloud",
+            "edge"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 10.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Timeout S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tier",
+        "provider",
+        "model"
+      ],
+      "title": "ModelProfile",
+      "type": "object"
+    },
+    "PerceptionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "edge_scene_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edge Scene Profile"
+        },
+        "geometric_error_bound_m": {
+          "default": 0.0021,
+          "minimum": 0,
+          "title": "Geometric Error Bound M",
+          "type": "number"
+        },
+        "motion_bound_m_s": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Motion Bound M S",
+          "type": "number"
+        },
+        "sensor_requirements": {
+          "default": [
+            "overhead_rgbd"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Sensor Requirements",
+          "type": "array"
+        }
+      },
+      "title": "PerceptionSpec",
+      "type": "object"
+    },
+    "PolicyDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "fast_hz": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 10,
+          "title": "Fast Hz",
+          "type": "number"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "options": {
+          "additionalProperties": true,
+          "title": "Options",
+          "type": "object"
+        },
+        "policy_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy Id"
+        },
+        "slow_hz": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0.2,
+          "title": "Slow Hz",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PolicyDefinition",
+      "type": "object"
+    },
+    "SkillStep": {
+      "additionalProperties": false,
+      "properties": {
+        "depends_on": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "inputs": {
+          "additionalProperties": true,
+          "title": "Inputs",
+          "type": "object"
+        },
+        "skill_name": {
+          "title": "Skill Name",
+          "type": "string"
+        },
+        "step_id": {
+          "title": "Step Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step_id",
+        "skill_name"
+      ],
+      "title": "SkillStep",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "driver": {
+      "$ref": "#/$defs/DriverSpec"
+    },
+    "hitl": {
+      "$ref": "#/$defs/HitlSpec"
+    },
+    "icl_package_dir": {
+      "anyOf": [
+        {
+          "format": "path",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Icl Package Dir"
+    },
+    "middleware": {
+      "$ref": "#/$defs/MiddlewareSpec"
+    },
+    "mission_routes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MissionRoute"
+      },
+      "title": "Mission Routes",
+      "type": "array"
+    },
+    "models": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ModelProfile"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "name": {
+      "default": "\u5177\u8eab\u5e94\u7528\u5de5\u4f5c\u7ad9",
+      "title": "Name",
+      "type": "string"
+    },
+    "perception": {
+      "$ref": "#/$defs/PerceptionSpec"
+    },
+    "policies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PolicyDefinition"
+      },
+      "title": "Policies",
+      "type": "array"
+    },
+    "safety_profile": {
+      "default": "default",
+      "title": "Safety Profile",
+      "type": "string"
+    },
+    "session_root": {
+      "default": "sessions",
+      "format": "path",
+      "title": "Session Root",
+      "type": "string"
+    },
+    "skill_file": {
+      "anyOf": [
+        {
+          "format": "path",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill File"
+    },
+    "skills": {
+      "default": [
+        "observe_workspace",
+        "hold_position"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "title": "Skills",
+      "type": "array"
+    },
+    "stage": {
+      "default": "simulation",
+      "enum": [
+        "simulation",
+        "shadow",
+        "dry_run",
+        "supervised",
+        "guarded_auto"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "version": {
+      "default": "1.0.0",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "title": "AppSpec",
+  "type": "object"
+}

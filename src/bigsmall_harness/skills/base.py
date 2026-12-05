@@ -142,7 +142,12 @@ class SkillRegistry:
         return tuple(registered.spec for registered in self._skills.values())
 
     def discover(self) -> tuple[SkillSpec, ...]:
-        return tuple(
-            self.register(cast(SkillImplementation, plugin.load()))
-            for plugin in metadata.entry_points(group="bigsmall_harness.skills")
-        )
+        added = []
+        for plugin in metadata.entry_points(group="bigsmall_harness.skills"):
+            implementation = cast(SkillImplementation, plugin.load())
+            spec = getattr(implementation, "__skill_spec__", None)
+            registered = self._skills.get(spec.name) if isinstance(spec, SkillSpec) else None
+            if registered is not None and registered.implementation is implementation:
+                continue
+            added.append(self.register(implementation))
+        return tuple(added)

@@ -120,6 +120,12 @@ class DriverRegistry:
         if discover:
             for plugin in entry_points(group="bigsmall_harness.drivers"):
                 if (
+                    plugin.dist
+                    and plugin.dist.name == "bigsmall-harness"
+                    and plugin.name in self._factories
+                ):
+                    continue
+                if (
                     plugin.name in self._factories
                     or plugin.name in self._plugins
                     or plugin.name in _ALIASES

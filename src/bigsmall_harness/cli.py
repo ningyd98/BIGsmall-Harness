@@ -167,8 +167,10 @@ def _build_parser() -> argparse.ArgumentParser:
     safe_sub.add_parser("status", help="report hardware safety gate status")
 
     from bigsmall_harness.app.cli import register_commands
+    from bigsmall_harness.replay.cli import register_replay_commands
 
     register_commands(sub)
+    register_replay_commands(sub)
     return parser
 
 
@@ -383,7 +385,7 @@ def _handle_dev(args: argparse.Namespace) -> int:
         return 0
     if args.dev_cmd == "schemas":
         target = args.output or (root / "configs" / "schemas")
-        written = export_json_schemas(target)
+        written = export_json_schemas(target, include_app=True)
         _emit_json({"written": {k: str(v) for k, v in written.items()}})
         return 0
     return 1
@@ -411,6 +413,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if status["ok"] else 1
         if args.command in COMMANDS:
             return handle_command(args)
+        if args.command == "replay":
+            from bigsmall_harness.replay.cli import handle_replay
+
+            _emit_json(handle_replay(args))
+            return 0
     except Exception as exc:  # noqa: BLE001
         print(f"bigsmall-harness {args.command}: {exc}", file=sys.stderr)
         return 1
