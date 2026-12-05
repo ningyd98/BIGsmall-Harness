@@ -74,7 +74,7 @@ class BuiltScene:
     arm_sites: dict[str, int]
     arm_joint_names: dict[str, tuple[str, ...]]
     arm_actuator_names: dict[str, tuple[str, ...]]
-    gripper_actuators: dict[str, tuple[str, int]]
+    gripper_actuators: dict[str, tuple[int, int]]
     cam_names: dict[str, str]
     object_body_names: dict[str, str]
     object_geom_names: dict[str, str]
@@ -228,6 +228,15 @@ _OOD4_TEMPLATES: dict[str, tuple[str, ...]] = {
 
 def scene_task_ids() -> tuple[str, ...]:
     return CORE_SCENE_IDS
+
+
+def scene_instruction(scene_id: str, seed: int, ood: OODConfig | None = None) -> str:
+    effective = ood or OODConfig()
+    instruction = str(_SCENE_META[scene_id]["instruction"])
+    if effective.active() and "OOD-4" in effective.dimensions():
+        variants = _OOD4_TEMPLATES[scene_id]
+        instruction = variants[effective.language_variant % len(variants)]
+    return instruction
 
 
 def _rng_for(seed: int, dimension: str) -> np.random.Generator:
@@ -404,7 +413,7 @@ def _base_objects(
                     color="blue",
                     kind="basket",
                     center_m=(0.62, 0.18, 0.0),
-                    size_m=(0.11, 0.11, 0.09),
+                    size_m=(0.20, 0.20, 0.09),
                 )
             ]
             special.update(excluded_color="red", move_colors=("blue", "green"))
@@ -466,7 +475,7 @@ def _base_objects(
                     color="blue",
                     kind="basket",
                     center_m=(0.62, 0.18, 0.0),
-                    size_m=(0.11, 0.11, 0.09),
+                    size_m=(0.20, 0.20, 0.09),
                 )
             ]
     elif scene_id == "S-B1":
@@ -498,7 +507,7 @@ def _base_objects(
                 label="抽屉内部",
                 color="orange",
                 kind="goal",
-                center_m=(0.46, 0.24, 0.10),
+                center_m=(0.46, 0.24, 0.045),
                 size_m=(0.09, 0.07, 0.03),
             )
         ]
@@ -542,7 +551,7 @@ def _base_objects(
                 color=color,
                 kind="basket",
                 center_m=(0.70, y, 0.0),
-                size_m=(0.075, 0.075, 0.07),
+                size_m=(0.16, 0.16, 0.05),
             )
             for color, label, y in (
                 ("red", "红色", -0.18),
@@ -580,16 +589,16 @@ def _base_objects(
                 label="阻尼盒内部",
                 color="purple",
                 kind="goal",
-                center_m=(0.58, 0.20, 0.06),
+                center_m=(0.58, 0.20, 0.045),
                 size_m=(0.08, 0.07, 0.03),
             ),
             SceneZoneSpec(
                 zone_id="parts_bin",
                 label="料箱",
-                color="green",
+                color="orange",
                 kind="basket",
                 center_m=(0.60, -0.20, 0.0),
-                size_m=(0.09, 0.09, 0.08),
+                size_m=(0.16, 0.16, 0.08),
             ),
         ]
         special.update(damped_box=True, compound_fault=True)
@@ -650,7 +659,7 @@ def _base_objects(
                 SceneObjectSpec(
                     entity_id="support_bowl",
                     label="低摩擦碗",
-                    color="gray",
+                    color="purple",
                     shape="bowl",
                     size_m=(0.065, 0.065, 0.035),
                     position_m=(0.48, 0.0, 0.035),
@@ -761,7 +770,7 @@ def _base_objects(
                     graspable=True,
                 )
             )
-    instruction = _SCENE_META[scene_id]["instruction"]
+    instruction = str(_SCENE_META[scene_id]["instruction"])
     if ood.active() and "OOD-4" in ood.dimensions():
         variants = _OOD4_TEMPLATES[scene_id]
         instruction = variants[ood.language_variant % len(variants)]
@@ -829,7 +838,7 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
     lines = [
         f'<body name="{prefix}link0" pos="{_fmt(base)}">',
         f'<geom name="{prefix}base_geom" type="cylinder" size="0.085 0.045" '
-        f'contype="0" conaffinity="0" rgba="0.18 0.18 0.20 1"/>',
+        f'contype="0" conaffinity="0" group="3" rgba="0.18 0.18 0.20 1"/>',
     ]
     for index, (name, offset, capsule, radius) in enumerate(links, start=1):
         lines.append(f'<body name="{prefix}{name}" pos="{pos(offset)}">')
@@ -839,7 +848,7 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
         )
         lines.append(
             f'<geom name="{prefix}{name}_geom" type="capsule" fromto="0 0 0 {pos(capsule)}" '
-            f'size="{radius}" contype="{ctype}" conaffinity="{caff}" '
+            f'size="{radius}" contype="{ctype}" conaffinity="{caff}" group="3" '
             'rgba="0.90 0.90 0.86 1"/>'
         )
     hand_offset = (0.06 * scale, 0.0, 0.0)
@@ -848,7 +857,7 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
             f'<body name="{prefix}hand" pos="{_fmt(hand_offset)}">',
             f'<joint name="{prefix}joint7" type="hinge" axis="0 1 0" range="-2.9 2.9"/>',
             f'<geom name="{prefix}hand_geom" type="box" pos="0.038 0 0" '
-            f'size="0.038 0.040 0.026" contype="{ctype}" conaffinity="{caff}" '
+            f'size="0.038 0.040 0.026" contype="{ctype}" conaffinity="{caff}" group="3" '
             'rgba="0.18 0.18 0.20 1"/>',
             f'<site name="{prefix}tcp" pos="0.112 0 0" size="0.008"/>',
             f'<camera name="{prefix}wrist_rgb" pos="{_fmt(WRIST_CAM_OFFSET)}" '
@@ -857,14 +866,14 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
             f'<joint name="{prefix}finger_left_joint" type="slide" axis="0 1 0" '
             'range="0 0.04" damping="2.0"/>',
             f'<geom name="{prefix}left_finger_geom" type="box" pos="0.035 0 0" '
-            'size="0.035 0.008 0.030" contype="2" conaffinity="3" '
+            'size="0.035 0.008 0.030" contype="2" conaffinity="3" group="3" '
             'friction="1.6 0.01 0.001" rgba="0.08 0.08 0.08 1"/>',
             "</body>",
             f'<body name="{prefix}finger_right" pos="0.082 -0.010 0">',
             f'<joint name="{prefix}finger_right_joint" type="slide" axis="0 -1 0" '
             'range="0 0.04" damping="2.0"/>',
             f'<geom name="{prefix}right_finger_geom" type="box" pos="0.035 0 0" '
-            'size="0.035 0.008 0.030" contype="2" conaffinity="3" '
+            'size="0.035 0.008 0.030" contype="2" conaffinity="3" group="3" '
             'friction="1.6 0.01 0.001" rgba="0.08 0.08 0.08 1"/>',
             "</body>",
             "</body>",
@@ -889,7 +898,7 @@ def _object_xml(obj: SceneObjectSpec) -> str:
         f'quat="{math.cos(obj.yaw_rad / 2):.6f} 0 0 {math.sin(obj.yaw_rad / 2):.6f}">\n'
         f'<freejoint name="{obj.entity_id}_free"/>\n'
         f'<geom name="{obj.entity_id}_geom" {geom} mass="{obj.mass_kg:.6f}" '
-        f'friction="{obj.friction:.4f} 0.01 0.001" contype="1" conaffinity="3" '
+        f'friction="{obj.friction:.4f} 0.01 0.001" contype="1" conaffinity="3" group="1" '
         f'rgba="{rgba[0]} {rgba[1]} {rgba[2]} 1"/>\n'
         "</body>"
     )
@@ -912,7 +921,21 @@ def _zone_xml(zone: SceneZoneSpec) -> str:
                 f'<geom name="{zone.zone_id}_{name}" type="box" '
                 f'pos="{x + offset[0]:.6f} {y + offset[1]:.6f} {z + offset[2]:.6f}" '
                 f'size="{_fmt(half)}" contype="1" conaffinity="3" '
-                f'rgba="{rgba[0]} {rgba[1]} {rgba[2]} 0.55"/>'
+                'rgba="0.34 0.34 0.37 0.62"/>'
+            )
+        # 彩色识别带只做视觉提示，避免整只篮子被在线分割当作可抓取物体。
+        rim_z = z + sz
+        for name, offset, half in (
+            ("rim_x0", (-sx / 2, 0, 0), (0.008, sy / 2, 0.004)),
+            ("rim_x1", (sx / 2, 0, 0), (0.008, sy / 2, 0.004)),
+            ("rim_y0", (0, -sy / 2, 0), (sx / 2, 0.008, 0.004)),
+            ("rim_y1", (0, sy / 2, 0), (sx / 2, 0.008, 0.004)),
+        ):
+            walls.append(
+                f'<geom name="{zone.zone_id}_{name}" type="box" '
+                f'pos="{x + offset[0]:.6f} {y + offset[1]:.6f} {rim_z + offset[2]:.6f}" '
+                f'size="{_fmt(half)}" contype="0" conaffinity="0" '
+                f'rgba="{rgba[0]} {rgba[1]} {rgba[2]} 0.95"/>'
             )
         return "\n".join(walls)
     return (
@@ -927,19 +950,27 @@ def _drawer_xml() -> tuple[str, str, str]:
     return (
         """
 <body name="cabinet" pos="0.62 0.24 0.0">
-  <geom name="cabinet_body" type="box" pos="0.04 0 0.09" size="0.08 0.10 0.09"
+  <geom name="cabinet_back" type="box" pos="0.12 0 0.09" size="0.006 0.10 0.09"
+        contype="1" conaffinity="3" rgba="0.46 0.32 0.18 1"/>
+  <geom name="cabinet_left" type="box" pos="0.04 -0.10 0.09" size="0.08 0.006 0.09"
+        contype="1" conaffinity="3" rgba="0.46 0.32 0.18 1"/>
+  <geom name="cabinet_right" type="box" pos="0.04 0.10 0.09" size="0.08 0.006 0.09"
+        contype="1" conaffinity="3" rgba="0.46 0.32 0.18 1"/>
+  <geom name="cabinet_top" type="box" pos="0.04 0 0.18" size="0.08 0.10 0.006"
+        contype="1" conaffinity="3" rgba="0.46 0.32 0.18 1"/>
+  <geom name="cabinet_bottom" type="box" pos="0.04 0 0.0" size="0.08 0.10 0.006"
         contype="1" conaffinity="3" rgba="0.46 0.32 0.18 1"/>
   <body name="drawer" pos="-0.04 0 0.06">
     <joint name="drawer_joint" type="slide" axis="-1 0 0" range="0 0.14"
-           stiffness="1.2" damping="28.0"/>
+           stiffness="3.0" damping="26.0"/>
     <geom name="drawer_box" type="box" pos="0 0 0.0" size="0.075 0.075 0.035"
           contype="0" conaffinity="0" rgba="0.72 0.52 0.28 1"/>
     <geom name="drawer_floor" type="box" pos="0 0 -0.032" size="0.070 0.070 0.006"
           contype="1" conaffinity="3" rgba="0.62 0.42 0.20 1"/>
     <geom name="drawer_front" type="box" pos="-0.075 0 0.0" size="0.006 0.075 0.045"
           contype="1" conaffinity="3" rgba="0.60 0.40 0.18 1"/>
-    <geom name="drawer_handle" type="box" pos="-0.085 0 0.01" size="0.010 0.040 0.008"
-          contype="1" conaffinity="3" rgba="0.98 0.72 0.10 1"/>
+    <geom name="drawer_handle" type="box" pos="-0.090 0 0.11" size="0.020 0.050 0.020"
+          contype="1" conaffinity="3" rgba="0.05 0.82 0.95 1"/>
   </body>
 </body>
 """,
@@ -965,10 +996,18 @@ def _damped_box_xml() -> tuple[str, str, str]:
     return (
         """
 <body name="damped_box" pos="0.58 0.20 0.0">
-  <geom name="damped_box_body" type="box" pos="0 0 0.035" size="0.085 0.075 0.035"
+  <geom name="damped_box_floor" type="box" pos="0 0 0.006" size="0.085 0.075 0.006"
         contype="1" conaffinity="3" rgba="0.45 0.28 0.60 1"/>
-  <body name="box_lid" pos="-0.085 0 0.070">
-    <joint name="lid_joint" type="hinge" axis="0 1 0" range="0 1.9"
+  <geom name="damped_box_x0" type="box" pos="-0.079 0 0.040" size="0.006 0.075 0.034"
+        contype="1" conaffinity="3" rgba="0.45 0.28 0.60 1"/>
+  <geom name="damped_box_x1" type="box" pos="0.079 0 0.040" size="0.006 0.075 0.034"
+        contype="1" conaffinity="3" rgba="0.45 0.28 0.60 1"/>
+  <geom name="damped_box_y0" type="box" pos="0 -0.069 0.040" size="0.085 0.006 0.034"
+        contype="1" conaffinity="3" rgba="0.45 0.28 0.60 1"/>
+  <geom name="damped_box_y1" type="box" pos="0 0.069 0.040" size="0.085 0.006 0.034"
+        contype="1" conaffinity="3" rgba="0.45 0.28 0.60 1"/>
+  <body name="box_lid" pos="-0.085 0 0.092">
+    <joint name="lid_joint" type="hinge" axis="0 -1 0" range="0 1.9"
            stiffness="0.8" damping="4.0"/>
     <geom name="lid_geom" type="box" pos="0.085 0 0" size="0.085 0.075 0.008"
           contype="1" conaffinity="3" rgba="0.60 0.40 0.78 1"/>
@@ -997,6 +1036,13 @@ def _scene_xml(
     object_xml = "\n".join(_object_xml(obj) for obj in objects)
     zone_xml = "\n".join(_zone_xml(zone) for zone in zones)
     eq_xml: list[str] = []
+    special_handles: list[tuple[str, str]] = []
+    if special.get("drawer"):
+        special_handles.append(("drawer", "drawer"))
+    if special.get("damped_box"):
+        special_handles.append(("box_lid", "lid"))
+    if special.get("support_object"):
+        special_handles.append(("support_bowl", "bowl"))
     for obj in objects:
         if not obj.graspable:
             continue
@@ -1004,7 +1050,14 @@ def _scene_xml(
             prefix = "" if arm == "single" else f"{arm}_"
             eq_xml.append(
                 f'<weld name="grasp_{obj.entity_id}_{arm}" body1="{prefix}hand" '
-                f'body2="{obj.entity_id}" active="false" solref="0.002 1"/>'
+                f'body2="{obj.entity_id}" active="false" solref="0.012 1"/>'
+            )
+    for body_name, label in special_handles:
+        for arm in arm_names:
+            prefix = "" if arm == "single" else f"{arm}_"
+            eq_xml.append(
+                f'<weld name="grasp_{label}_{arm}" body1="{prefix}hand" '
+                f'body2="{body_name}" active="false" solref="0.012 1"/>'
             )
     extra_xml = ""
     if special.get("drawer"):
@@ -1043,13 +1096,13 @@ def _scene_xml(
         rng = _rng_for(seed, "OOD-3")
         choice = ood.texture_choices[int(rng.integers(0, len(ood.texture_choices)))]
         texture_name = f"table_{choice}"
-    diff = max(0.1, min(1.2, light_scale))
+    diff = max(0.12, min(0.90, light_scale * 0.55))
     return (
         f"""<mujoco model="bigsmall_v13_{scene_id.lower()}">
   <compiler angle="radian" coordinate="local" strippath="false"/>
   <option timestep="0.005" gravity="0 0 -9.81" integrator="RK4"/>
   <default>
-    <joint damping="0.8" armature="0.01" limited="true"/>
+    <joint damping="0.8" armature="0.3" limited="true"/>
     <geom contype="1" conaffinity="1" solref="0.008 1" solimp="0.9 0.95 0.001"
           friction="0.8 0.01 0.001"/>
     <position kp="70" kv="18" ctrllimited="true"/>
@@ -1077,7 +1130,7 @@ def _scene_xml(
             [
                 f'<position name="{("" if arm == "single" else arm + "_")}act{i}" '
                 f'joint="{("" if arm == "single" else arm + "_")}joint{i}" '
-                f'ctrlrange="{lo} {hi}" kp="140" kv="26"/>'
+                f'ctrlrange="{lo} {hi}" kp="1200" kv="120"/>'
                 for arm in arm_names
                 for i, (lo, hi) in enumerate(
                     (
@@ -1113,7 +1166,7 @@ def _scene_xml(
                 else []
             )
             + (
-                ['<position name="lid_act" joint="lid_joint" ctrlrange="0 1.9" kp="20" kv="3"/>']
+                ['<position name="lid_act" joint="lid_joint" ctrlrange="0 1.9" kp="80" kv="8"/>']
                 if special.get("damped_box")
                 else []
             )
@@ -1262,7 +1315,7 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
     arm_sites: dict[str, int] = {}
     arm_joint_names: dict[str, tuple[str, ...]] = {}
     arm_actuator_names: dict[str, tuple[str, ...]] = {}
-    gripper_actuators: dict[str, tuple[str, int]] = {}
+    gripper_actuators: dict[str, tuple[int, int]] = {}
     for arm in arm_names:
         prefix = "" if arm == "single" else f"{arm}_"
         arm_sites[str(arm)] = model.site(f"{prefix}tcp").id
@@ -1281,6 +1334,17 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
             eq = model.equality(name)
             if eq is not None:
                 grasp_eq[(obj.entity_id, str(arm))] = eq.id
+    for key, label in (
+        ("drawer", "drawer"),
+        ("box_lid", "lid"),
+        ("support_bowl", "bowl"),
+    ):
+        for arm in arm_names:
+            try:
+                eq = model.equality(f"grasp_{label}_{arm}")
+            except KeyError:
+                continue
+            grasp_eq[(key, str(arm))] = eq.id
     return BuiltScene(
         spec=scene_spec,
         model=model,

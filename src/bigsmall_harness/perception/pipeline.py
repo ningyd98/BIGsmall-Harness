@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt
 from bigsmall_harness.core.clock import ClockDomain
 from bigsmall_harness.core.evidence import finite_coordinates as _finite_coordinates
 from bigsmall_harness.models import ModelGateway, ModelUnavailableError
-from bigsmall_harness.perception.models import EntityState, SceneGraph, WorldState
+from bigsmall_harness.perception.models import ArmState, EntityState, SceneGraph, WorldState
 from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
 
 Vec3 = tuple[float, float, float]
@@ -164,6 +164,21 @@ class ProprioStateNode(PerceptionNode):
             "container_handle_localized": False,
         }
         entities = dict(state.entities)
+        arm_states: dict[str, ArmState] = {}
+        raw_arms = observation.metadata.get("arms")
+        if isinstance(raw_arms, dict):
+            for arm_id, raw in raw_arms.items():
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    arm_states[str(arm_id)] = ArmState(
+                        arm_id=str(arm_id),
+                        tcp_pose=tuple(raw.get("tcp_pose", (0.0, 0.0, 0.0))),
+                        gripper_width_m=float(raw.get("gripper_width_m", 0.0)),
+                        holding=bool(raw.get("holding", False)),
+                    )
+                except (TypeError, ValueError):
+                    continue
         geometric_error_m = state.geometric_error_bound_m
         if observation.calibration_version == SYNTHETIC_TABLETOP_CALIBRATION:
             self._process_tabletop(observation, state, tcp, entities, predicates, proprio)
@@ -191,6 +206,7 @@ class ProprioStateNode(PerceptionNode):
                 "predicates": predicates,
                 "proprio": proprio,
                 "geometric_error_bound_m": geometric_error_m,
+                "arms": arm_states,
             }
         )
 

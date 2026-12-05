@@ -74,6 +74,7 @@ markers = [
     "isaac: requires NVIDIA Isaac Sim 6.0 GPU runtime",
     "bigsmall_mujoco: requires sibling BIGsmall MuJoCo EGL runtime",
     "ollama_live: requires the configured model on the local Ollama service",
+    "generalized_mujoco: requires .envs/mujoco_v13 EGL runtime and Core 9 assets",
 ]
 
 [tool.ruff]

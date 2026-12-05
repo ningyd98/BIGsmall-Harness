@@ -4,6 +4,7 @@ from bigsmall_harness.envs.generalized_mujoco.scene_builder import (
     BuiltScene,
     build_scene,
     downward_quat,
+    scene_instruction,
     scene_spec_for,
     scene_task_ids,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "BuiltScene",
     "build_scene",
     "downward_quat",
+    "scene_instruction",
     "scene_spec_for",
     "scene_task_ids",
 ]

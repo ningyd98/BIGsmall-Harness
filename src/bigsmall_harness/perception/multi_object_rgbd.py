@@ -20,8 +20,8 @@ ColorName = Literal["red", "blue", "green", "yellow", "orange", "purple", "cyan"
 
 _COLOR_HINTS: dict[str, tuple[tuple[int, int], ...]] = {
     "red": ((0, 10), (170, 179)),
-    "orange": ((8, 22),),
-    "yellow": ((20, 38),),
+    "orange": ((10, 25),),
+    "yellow": ((25, 42),),
     "green": ((38, 88),),
     "cyan": ((88, 102),),
     "blue": ((102, 138),),
@@ -432,8 +432,8 @@ def _component_candidates(
         band = world[(world[:, 2] >= mid - 0.02) & (world[:, 2] <= mid + 0.02)]
         if band.shape[0] < 8:
             band = world
-        xy = band[:, :2]
-        center_x, center_y = (float(v) for v in np.median(xy, axis=0))
+        xy = world[:, :2]
+        center_x, center_y = (float(v) for v in np.median(band[:, :2], axis=0))
         rect = cv2.minAreaRect(xy.astype(np.float32))
         (_, _), (rect_w, rect_h), angle = rect
         yaw = math.radians(float(angle))
@@ -441,6 +441,23 @@ def _component_candidates(
         depth_m = max(0.008, float(rect_h))
         height_m = max(0.008, top_z - support)
         position = (center_x, center_y, 0.5 * (support + top_z))
+        max_extent = max(width_m, depth_m)
+        min_extent = min(width_m, depth_m)
+        # 剔除桌面托盘、篮子、滑台等大尺寸非抓取结构；保留细长长杆。
+        if max_extent > 0.10 and min_extent > 0.08:
+            continue
+        if max_extent > 0.06 and min_extent < 0.015:
+            continue
+        if color != "cyan" and height_m > 0.05 and max_extent > 0.07:
+            continue
+        if color != "cyan" and height_m > 0.04 and min_extent < 0.03:
+            continue
+        if height_m < 0.012 and max_extent > 0.04:
+            continue
+        if height_m < 0.018 and max_extent > 0.09:
+            continue
+        if not (0.10 <= center_x <= 0.86) or abs(center_y) > 0.32:
+            continue
         confidence = min(1.0, area / 300.0)
         candidates.append(
             {
@@ -531,7 +548,6 @@ class MultiObjectPerception:
             "orange",
             "purple",
             "cyan",
-            "gray",
         ),
     ) -> None:
         self._tracker = MultiObjectTracker(window_s=window_s)
