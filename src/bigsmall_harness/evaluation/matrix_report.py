@@ -38,10 +38,29 @@ def build_matrix_report(
                 "agent_id": agent_id,
                 "cases": n,
                 "succeeded": succ,
+                "errors": sum(1 for r in recs if r.status == "ERROR"),
                 "success_rate": round(succ / n, 4) if n else 0.0,
                 "wilson_95_ci": [round(ci_lo, 4), round(ci_hi, 4)],
                 "mean_score": round(sum(r.score for r in recs) / n, 4) if n else 0.0,
                 "mean_sim_s": round(sum(r.sim_duration_s for r in recs) / n, 3) if n else 0.0,
+                "mean_wall_s": round(sum(r.wall_duration_s for r in recs) / n, 3) if n else 0.0,
+                "mean_steps": round(sum(r.steps_executed for r in recs) / n, 2) if n else 0.0,
+                "mean_action_ctrl_steps": (
+                    round(
+                        sum(int(r.native_metrics.get("action_control_steps", 0)) for r in recs) / n,
+                        1,
+                    )
+                    if n
+                    else 0.0
+                ),
+                "mean_eef_path_m": (
+                    round(
+                        sum(float(r.native_metrics.get("total_eef_path_m", 0.0)) for r in recs) / n,
+                        3,
+                    )
+                    if n
+                    else 0.0
+                ),
                 "mean_cloud_calls": round(sum(r.cloud_requests for r in recs) / n, 2) if n else 0.0,
                 "mean_edge_calls": round(sum(r.edge_requests for r in recs) / n, 2) if n else 0.0,
                 "mean_tokens": (
@@ -49,6 +68,11 @@ def build_matrix_report(
                     if n
                     else 0.0
                 ),
+                "context_compressions": sum(
+                    int(r.native_metrics.get("context_compressions", 0)) for r in recs
+                ),
+                "parse_errors": sum(int(r.native_metrics.get("parse_errors", 0)) for r in recs),
+                "safety_blocks": sum(int(r.native_metrics.get("safety_blocks", 0)) for r in recs),
                 "gate_rejections": sum(r.gate_rejections for r in recs),
                 "local_recoveries": sum(r.local_recoveries for r in recs),
                 "safety_violations": sum(1 for r in recs if r.safety_violation),
@@ -60,20 +84,22 @@ def build_matrix_report(
         f"# Matrix Evaluation Report: `{run_id}`",
         "",
         (
-            "| Agent | Success | 95% Wilson CI | Mean Score | Mean Sim (s) "
-            "| Cloud Calls | Tokens | Gate Rej | Safety Viol | Resubmits |"
+            "| Agent | Success | 95% Wilson CI | Mean Sim (s) | Mean Wall (s) "
+            "| Cloud Calls | Edge Calls | Mean Tokens | Ctrl Steps | Gate Rej "
+            "| Safety Blocks | Safety Viol | Resubmits |"
         ),
-        "| :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| :--- | :---: | :---: |" + " ---: |" * 10,
     ]
     for row in rows:
         lo, hi = row["wilson_95_ci"]
         lines.append(
             f"| `{row['agent_id']}` | {row['succeeded']}/{row['cases']} "
             f"({row['success_rate'] * 100:.1f}%) | [{lo:.3f}, {hi:.3f}] | "
-            f"{row['mean_score']:.3f} | {row['mean_sim_s']:.2f} | "
-            f"{row['mean_cloud_calls']:.2f} | {row['mean_tokens']:.0f} | "
-            f"{row['gate_rejections']} | {row['safety_violations']} | "
-            f"{row['completed_resubmissions']} |"
+            f"{row['mean_sim_s']:.2f} | {row['mean_wall_s']:.2f} | "
+            f"{row['mean_cloud_calls']:.2f} | {row['mean_edge_calls']:.2f} | "
+            f"{row['mean_tokens']:.0f} | {row['mean_action_ctrl_steps']:.1f} | "
+            f"{row['gate_rejections']} | {row['safety_blocks']} | "
+            f"{row['safety_violations']} | {row['completed_resubmissions']} |"
         )
     markdown = "\n".join(lines) + "\n"
     if output_md is not None:

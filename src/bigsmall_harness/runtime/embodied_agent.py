@@ -13,6 +13,7 @@ from bigsmall_harness.middleware import (
     ConsistencyGateMiddleware,
     EffectRecoveryMiddleware,
     MiddlewarePipeline,
+    SafetyShieldMiddleware,
     WorldClockMiddleware,
 )
 from bigsmall_harness.protocols.transport import BenchmarkClient
@@ -31,6 +32,7 @@ class AgentRunConfig:
     agent_id: str = "bigsmall-agent-v1"
     max_turns: int = 20
     keep_recent_turns: int = 4
+    max_summary_chars: int = 4000
     compression_enabled: bool = True
     enable_edge_feedback: bool = True
     recovery_deadline_sim_s: float = 120.0
@@ -81,6 +83,7 @@ class EmbodiedAgent:
         obs = client.start_episode(task_id=task_id, seed=seed, episode_id=episode_id)
         context_engine = ContextEngine(
             keep_recent_turns=self._config.keep_recent_turns,
+            max_summary_chars=self._config.max_summary_chars,
             compression_enabled=self._config.compression_enabled,
         )
         world_clock: WorldClockMiddleware | None = self._find_middleware(WorldClockMiddleware)
@@ -88,6 +91,7 @@ class EmbodiedAgent:
         recovery_mw: EffectRecoveryMiddleware | None = self._find_middleware(
             EffectRecoveryMiddleware
         )
+        shield_mw: SafetyShieldMiddleware | None = self._find_middleware(SafetyShieldMiddleware)
 
         trace_events: list[dict[str, Any]] = []
         cloud_requests = 0
@@ -96,6 +100,7 @@ class EmbodiedAgent:
         completion_tokens = 0
         app_bytes = 0
         steps_executed = 0
+        parse_errors = 0
         online_reported_complete = False
         safe_stopped = False
         failure_reason: str | None = None
@@ -115,6 +120,8 @@ class EmbodiedAgent:
             app_bytes += proposal.sent_bytes + proposal.received_bytes
             if proposal.is_cloud_call:
                 cloud_requests += 1
+            if "parse_error" in proposal.metadata:
+                parse_errors += 1
 
             wait_info: dict[str, Any] = {}
             if proposal.is_cloud_call and world_clock is not None:
@@ -133,6 +140,17 @@ class EmbodiedAgent:
                 }
                 if refreshed is not None:
                     obs = refreshed
+                if accounting.env_done:
+                    trace_events.append(
+                        {
+                            "turn": turn_idx,
+                            "sim_time_s": obs.sim_time_s,
+                            "event": "world_clock_horizon",
+                            "wait": wait_info,
+                        }
+                    )
+                    failure_reason = "WORLD_CLOCK_HORIZON_EXCEEDED"
+                    break
                 if accounting.dropped:
                     trace_events.append(
                         {
@@ -198,6 +216,7 @@ class EmbodiedAgent:
                         "sim_time_s": obs.sim_time_s,
                         "event": "agent_stop",
                         "rationale": proposal.rationale,
+                        "wait": wait_info,
                     }
                 )
                 break
@@ -245,6 +264,7 @@ class EmbodiedAgent:
                     break
                 continue
 
+            pre_step_obs = obs
             feedback = client.step(episode_id, final_action)
             steps_executed += 1
             if feedback.observation is not None:
@@ -252,11 +272,21 @@ class EmbodiedAgent:
 
             post_decisions = self._pipeline.run_after_step(ctx, feedback)
             fb_summary = feedback.message
+            edge_verdict_info: dict[str, Any] | None = None
             if self._config.enable_edge_feedback:
-                verdict = self._feedback.verify(action=final_action, observation=obs)
+                verdict = self._feedback.verify(
+                    action=final_action,
+                    observation=obs,
+                    prev_observation=pre_step_obs,
+                )
                 if verdict.edge_request:
                     edge_requests += 1
                 fb_summary = f"{feedback.message} | edge_verify={verdict.summary}"
+                edge_verdict_info = {
+                    "satisfied": verdict.satisfied,
+                    "summary": verdict.summary,
+                    "broken_effects": list(verdict.broken_effects),
+                }
 
             if any(d.outcome == "LOCAL_RECOVER" for d in post_decisions):
                 local_retries_used += 1
@@ -269,10 +299,14 @@ class EmbodiedAgent:
                     "action_id": final_action.action_id,
                     "kind": final_action.kind,
                     "skill_name": final_action.skill_name,
+                    "tcp_pose": [round(float(v), 4) for v in obs.tcp_pose[:3]],
+                    "gripper_open": obs.gripper_open,
                     "accepted": feedback.accepted,
                     "done": feedback.done,
                     "safety_violation": feedback.safety_violation,
                     "rationale": proposal.rationale,
+                    "parse_error": proposal.metadata.get("parse_error"),
+                    "edge_verdict": edge_verdict_info,
                     "pre_decisions": [
                         {
                             "middleware": d.middleware,
@@ -362,6 +396,14 @@ class EmbodiedAgent:
             native_metrics={
                 **offline.native_metrics,
                 "context_compressions": context_engine.compressions_performed,
+                "parse_errors": parse_errors,
+                "safety_blocks": shield_mw.blocks if shield_mw is not None else 0,
+                "world_clock_network_wait_s": (
+                    round(world_clock.total_network_wait_s, 4) if world_clock is not None else 0.0
+                ),
+                "world_clock_inference_wait_s": (
+                    round(world_clock.total_inference_wait_s, 4) if world_clock is not None else 0.0
+                ),
             },
             trace_path=trace_path_str,
         )

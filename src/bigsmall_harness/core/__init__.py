@@ -24,14 +24,17 @@ from bigsmall_harness.core.recovery import (
     RecoveryPlan,
 )
 from bigsmall_harness.core.safety import (
+    NAMED_SAFETY_PROFILES,
     SafetyConfig,
     SafetyLimits,
     WorkspaceBounds,
     build_safety_config,
+    get_safety_limits,
 )
 from bigsmall_harness.core.statistics import holm_adjust, paired_bootstrap_mean_diff, wilson_ci_95
 
 __all__ = [
+    "NAMED_SAFETY_PROFILES",
     "SIM_EPOCH_UTC",
     "ActionEvidenceContract",
     "ActionNode",
@@ -49,6 +52,7 @@ __all__ = [
     "WorkspaceBounds",
     "build_safety_config",
     "ensure_same_clock_domain",
+    "get_safety_limits",
     "holm_adjust",
     "paired_bootstrap_mean_diff",
     "reject_sim_time_on_real_robot",

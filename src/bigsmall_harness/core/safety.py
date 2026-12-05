@@ -33,6 +33,37 @@ class SafetyLimits(BaseModel):
     real_motion_dispatch_enabled: bool = False
 
 
+NAMED_SAFETY_PROFILES: dict[str, SafetyLimits] = {
+    "default": SafetyLimits(),
+    "libero": SafetyLimits(
+        policy_version="1.0.0-libero",
+        max_tcp_velocity=1.0,
+        max_joint_velocity=2.0,
+        max_delta_step_m=0.25,
+        workspace=WorkspaceBounds(
+            workspace_id="libero-tabletop",
+            x_min=-0.65,
+            x_max=0.65,
+            y_min=-0.65,
+            y_max=0.65,
+            z_min=0.65,
+            z_max=1.45,
+        ),
+        hardware_execution_gate="LOCKED",
+        real_motion_dispatch_enabled=False,
+    ),
+}
+
+
+def get_safety_limits(profile: str = "default") -> SafetyLimits:
+    """Resolve a named deterministic SafetyLimits profile (hardware gate remains LOCKED)."""
+    if profile not in NAMED_SAFETY_PROFILES:
+        raise ValueError(
+            f"unknown safety profile {profile!r}; available={sorted(NAMED_SAFETY_PROFILES)}"
+        )
+    return NAMED_SAFETY_PROFILES[profile]
+
+
 @dataclass(frozen=True)
 class SafetyConfig:
     limits: SafetyLimits

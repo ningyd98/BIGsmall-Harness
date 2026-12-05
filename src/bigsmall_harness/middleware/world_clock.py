@@ -27,6 +27,7 @@ class WaitAccounting:
     total_hold_s: float
     dropped: bool = False
     drop_reason: str | None = None
+    env_done: bool = False
 
 
 class WorldClockMiddleware(HarnessMiddleware):
@@ -112,9 +113,11 @@ class WorldClockMiddleware(HarnessMiddleware):
         total_hold = 0.0 if self._pause else (net_wait + inf_wait)
 
         latest_obs: ObservationPayload | None = None
+        env_done = False
         if total_hold > 0.0:
             fb = client.hold(episode_id, total_hold)
             latest_obs = fb.observation
+            env_done = bool(fb.done)
 
         return (
             WaitAccounting(
@@ -123,6 +126,7 @@ class WorldClockMiddleware(HarnessMiddleware):
                 total_hold_s=round(total_hold, 6),
                 dropped=dropped,
                 drop_reason=drop_reason,
+                env_done=env_done,
             ),
             latest_obs,
         )

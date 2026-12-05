@@ -39,9 +39,22 @@ def test_libero_isolated_subprocess_world_clock_and_dual_track_actions(tmp_path:
         assert {c.camera_id for c in obs0.cameras} == {"agentview_rgb", "eye_in_hand_rgb"}
 
         # Non-pausing world clock hold advances real LIBERO physics time
+        # and preserves EGL rendering + context_hash stability across requests.
         fb_hold = client.hold("ep-libero-1", 0.5)
         assert fb_hold.accepted is True
         assert fb_hold.sim_time_s == pytest.approx(0.5, abs=0.06)
+        assert fb_hold.observation is not None
+        assert fb_hold.observation.context_hash == obs0.context_hash
+        import base64
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        cam0 = fb_hold.observation.cameras[0]
+        assert cam0.rgb_png_base64 is not None
+        arr = np.asarray(Image.open(io.BytesIO(base64.b64decode(cam0.rgb_png_base64))), dtype=float)
+        assert float(arr.mean()) > 20.0
 
         # Dual-track directional delta & adaptive action chunk L=2
         fb_delta = client.step(

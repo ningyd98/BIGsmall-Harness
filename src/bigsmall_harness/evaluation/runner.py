@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from bigsmall_harness.core.clock import ClockDomain
 from bigsmall_harness.core.network import NetworkSchedule
+from bigsmall_harness.core.recovery import ActionNode
+from bigsmall_harness.core.safety import get_safety_limits
 from bigsmall_harness.devtools.env_manager import default_repo_root, resolve_worker_launch
 from bigsmall_harness.envs.registry import BUILTIN_BENCHMARKS, create_adapter
 from bigsmall_harness.icl.package import verify_package
@@ -49,6 +52,41 @@ from bigsmall_harness.schemas import (
     TransportKind,
 )
 
+DEFAULT_MANIPULATION_RECOVERY_NODES: tuple[ActionNode, ...] = (
+    ActionNode(
+        step_id="approach_target",
+        skill="APPROACH",
+        irreversible=False,
+        preconditions=(),
+        effects=("gripper_open",),
+        depends_on=(),
+    ),
+    ActionNode(
+        step_id="grasp_target",
+        skill="CLOSE_GRIPPER",
+        irreversible=True,
+        preconditions=("gripper_open",),
+        effects=("gripper_holding_contact",),
+        depends_on=("approach_target",),
+    ),
+    ActionNode(
+        step_id="lift_target",
+        skill="RETREAT",
+        irreversible=False,
+        preconditions=("gripper_holding_contact",),
+        effects=("eef_lifted",),
+        depends_on=("grasp_target",),
+    ),
+    ActionNode(
+        step_id="release_target",
+        skill="OPEN_GRIPPER",
+        irreversible=True,
+        preconditions=("eef_lifted",),
+        effects=("gripper_open",),
+        depends_on=("lift_target",),
+    ),
+)
+
 
 class AgentPresetConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -59,8 +97,14 @@ class AgentPresetConfig(BaseModel):
     base_url: str = "http://127.0.0.1:11434/v1"
     api_key_env: str = "OPENAI_API_KEY"
     is_cloud: bool = False
+    reasoning_effort: str | None = None
+    max_output_tokens: int = Field(default=384, ge=32, le=8192)
+    allow_action_chunk: bool = False
+    ordinary_ttl_s: float = Field(default=2.0, gt=0.0)
+    system_prompt: str | None = None
     max_turns: int = Field(default=12, ge=1)
     keep_recent_turns: int = Field(default=4, ge=1)
+    max_summary_chars: int = Field(default=4000, ge=100)
     compression_enabled: bool = True
     enable_edge_feedback: bool = True
     clock_domain: ClockDomain = "SIM_TIME_V1"
@@ -137,6 +181,11 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
         base_url=preset.base_url,
         api_key_env=preset.api_key_env,
         is_cloud=preset.is_cloud,
+        system_prompt=preset.system_prompt,
+        reasoning_effort=preset.reasoning_effort,
+        max_output_tokens=preset.max_output_tokens,
+        allow_action_chunk=preset.allow_action_chunk,
+        default_ordinary_ttl_s=preset.ordinary_ttl_s,
     )
 
 
@@ -166,9 +215,27 @@ def _build_pipeline(preset: AgentPresetConfig, *, seed: int) -> MiddlewarePipeli
     if preset.enable_gate:
         mws.append(ConsistencyGateMiddleware(mode=preset.gate_mode))
     if preset.enable_recovery:
-        mws.append(EffectRecoveryMiddleware())
+        mws.append(
+            EffectRecoveryMiddleware(
+                task_nodes=DEFAULT_MANIPULATION_RECOVERY_NODES,
+                local_skills=(
+                    "MOVE_ABOVE",
+                    "APPROACH",
+                    "GRASP",
+                    "CLOSE_GRIPPER",
+                    "OPEN_GRIPPER",
+                    "RETREAT",
+                    "LIFT",
+                    "PLACE",
+                    "RELEASE",
+                    "DIRECTIONAL_DELTA",
+                    "EEF_POSE",
+                    "ACTION_CHUNK",
+                ),
+            )
+        )
     if preset.enable_safety_shield:
-        mws.append(SafetyShieldMiddleware())
+        mws.append(SafetyShieldMiddleware(limits=get_safety_limits(preset.safety_profile)))
     return MiddlewarePipeline(tuple(mws))
 
 
@@ -330,12 +397,13 @@ class HarnessEvalRunner:
 
         preset_map = {p.agent_id: p for p in presets}
         results: list[EpisodeResultV1] = []
+        total_n = len(planned)
 
         client, host = self._open_client(benchmark)
         try:
             manifest = client.manifest()
             manifest_sha = manifest.canonical_sha256()
-            for item in planned:
+            for idx, item in enumerate(planned, start=1):
                 case_dir = cases_dir / item.case_id
                 case_dir.mkdir(parents=True, exist_ok=True)
                 if item.reused_from_run:
@@ -388,25 +456,51 @@ class HarnessEvalRunner:
                         agent_id=preset.agent_id,
                         max_turns=preset.max_turns,
                         keep_recent_turns=preset.keep_recent_turns,
+                        max_summary_chars=preset.max_summary_chars,
                         compression_enabled=preset.compression_enabled,
                         enable_edge_feedback=preset.enable_edge_feedback,
                         icl_context=icl_text,
                     ),
                 )
-                rec = agent.run_episode(
-                    client=client,
-                    run_id=run_id,
-                    case_id=item.case_id,
-                    task_id=item.task_id,
-                    seed=item.seed,
-                    instruction=item.instruction,
-                    provenance=provenance,
-                    trace_dir=case_dir / "trace",
-                )
+                try:
+                    rec = agent.run_episode(
+                        client=client,
+                        run_id=run_id,
+                        case_id=item.case_id,
+                        task_id=item.task_id,
+                        seed=item.seed,
+                        instruction=item.instruction,
+                        provenance=provenance,
+                        trace_dir=case_dir / "trace",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    rec = EpisodeResultV1(
+                        run_id=run_id,
+                        case_id=item.case_id,
+                        benchmark=benchmark,
+                        task_id=item.task_id,
+                        seed=item.seed,
+                        status="ERROR",
+                        physical_success=False,
+                        online_reported_complete=False,
+                        score=0.0,
+                        safety_violation=False,
+                        failure_reason=f"RUNNER_EXCEPTION:{type(exc).__name__}:{exc}",
+                        provenance=provenance,
+                    )
                 (case_dir / "result.json").write_text(
                     rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
                 )
                 results.append(rec)
+                print(
+                    f"[{idx}/{total_n}] {item.case_id} status={rec.status} "
+                    f"succ={rec.physical_success} steps={rec.steps_executed} "
+                    f"sim={rec.sim_duration_s:.2f}s wall={rec.wall_duration_s:.2f}s "
+                    f"tokens={rec.prompt_tokens + rec.completion_tokens} "
+                    f"gate_rej={rec.gate_rejections}",
+                    file=sys.stderr,
+                    flush=True,
+                )
         finally:
             client.close()
             if host is not None:

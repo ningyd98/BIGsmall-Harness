@@ -51,11 +51,11 @@ class ContextEngine:
         self._turns.append(turn)
         if self._compression_enabled and len(self._turns) > self._keep_recent:
             evicted = self._turns.pop(0)
-            status = "OK" if evicted.accepted else "FAIL"
-            mw = ",".join(evicted.middleware_outcomes) or "ALLOW"
+            status = "OK" if evicted.accepted else "NO"
+            short_fb = evicted.feedback_summary[:64]
             self._compressed_lines.append(
-                f"t={evicted.sim_time_s:.2f}s #{evicted.turn_index} [{status}|{mw}] "
-                f"{evicted.action_summary} -> {evicted.feedback_summary}"
+                f"#{evicted.turn_index}@{evicted.sim_time_s:.1f}s "
+                f"{evicted.action_summary}[{status}]:{short_fb}"
             )
             self._compressions_performed += 1
             self._trim_summary()
@@ -68,6 +68,21 @@ class ContextEngine:
             self._compressed_lines.pop(0)
 
     def render_prompt_history(self) -> dict[str, Any]:
+        if self._compression_enabled:
+            return {
+                "summary": "; ".join(self._compressed_lines),
+                "compressed_turn_count": len(self._compressed_lines),
+                "recent_turns": [
+                    {
+                        "t": t.turn_index,
+                        "s": round(t.sim_time_s, 2),
+                        "a": t.action_summary,
+                        "fb": t.feedback_summary[:100],
+                        "ok": t.accepted,
+                    }
+                    for t in self._turns
+                ],
+            }
         return {
             "compressed_summary": "\n".join(self._compressed_lines),
             "compressed_turn_count": len(self._compressed_lines),

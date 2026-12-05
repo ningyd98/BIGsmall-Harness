@@ -7,7 +7,7 @@ import threading
 import urllib.error
 import urllib.request
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
@@ -22,7 +22,7 @@ from bigsmall_harness.schemas import (
 
 
 class BenchmarkHttpServer:
-    """Thread-safe HTTP server exposing /health, /manifest, and /envelope."""
+    """Single-thread-affine HTTP server preserving EGL/OpenGL/CUDA context across requests."""
 
     def __init__(
         self,
@@ -36,7 +36,7 @@ class BenchmarkHttpServer:
         self._lock = threading.Lock()
         self._auth_token = auth_token
         self._host = host
-        self._server = ThreadingHTTPServer((host, port), self._build_handler())
+        self._server = HTTPServer((host, port), self._build_handler())
         self._thread: threading.Thread | None = None
 
     @property

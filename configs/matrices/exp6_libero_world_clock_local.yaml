@@ -1,0 +1,21 @@
+matrix_id: exp6_libero_world_clock_local_gemma4_12b_v1
+benchmark: libero
+transport: subprocess
+adapter_kwargs:
+  suite: libero_spatial
+  camera_size: 256
+  control_freq: 20
+  max_steps: 2400
+  perturbation_mode: object_shift
+tasks:
+  - "libero_spatial:0"
+  - "libero_spatial:1"
+  - "libero_spatial:2"
+  - "libero_spatial:3"
+  - "libero_spatial:4"
+seeds: [0, 1]
+agents:
+  - "../agents/exp6_local_pause_cloud_only.yaml"
+  - "../agents/exp6_local_world_clock_cloud_only.yaml"
+  - "../agents/exp6_local_bigsmall_lite.yaml"
+  - "../agents/exp6_local_bigsmall_full.yaml"
