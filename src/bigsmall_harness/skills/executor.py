@@ -17,6 +17,7 @@ from bigsmall_harness.core.recovery import (
     CompletedActionLedger,
     EffectDependencyPlanner,
 )
+from bigsmall_harness.perception.models import WorldState
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload, StepFeedback
 from bigsmall_harness.skills.base import (
     RegisteredSkill,
@@ -101,6 +102,7 @@ class _Attempt:
     result: SkillExecutionResult
     recoverable: bool = False
     safe_stop: bool = False
+    restore_after_drop: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,8 @@ class SkillDAGExecutor:
         *,
         emit: Callable[[str, dict[str, Any]], None] | None = None,
         max_retries: int = 2,
+        autonomous_skills: Iterable[str] = (),
+        allow_simulated_grasp_recovery: bool = False,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("invalid local retry limit")
@@ -137,6 +141,8 @@ class SkillDAGExecutor:
         self._dispatch = dispatch
         self._emit = emit
         self._max_retries = max_retries
+        self._autonomous_skills = frozenset(autonomous_skills)
+        self._allow_simulated_grasp_recovery = allow_simulated_grasp_recovery
         self._ledger = CompletedActionLedger()
         self._local_recoveries = 0
         self._protected_steps: set[str] = set()
@@ -220,6 +226,27 @@ class SkillDAGExecutor:
                         },
                     )
                     return
+                if attempt.restore_after_drop:
+                    node = dag.nodes[step_id]
+                    world = self._get_context().world_state
+                    if _missing(world.predicates, node.effects):
+                        results[step_id] = replace(
+                            results[step_id], error_message="重抓后未能核验原技能效果"
+                        )
+                        return
+                    self._commit(node, world)
+                    results[step_id] = replace(
+                        results[step_id],
+                        status="SUCCEEDED",
+                        error_message=None,
+                        verified_postconditions=node.effects,
+                        metadata={
+                            "step_id": step_id,
+                            "reason": "VERIFIED_BY_FALLBACK",
+                            "fallback_skill": fallback.skill_name,
+                        },
+                    )
+                    return
             for repair in recovery.repairs:
                 self._run_with_recovery(dag, repair, results)
                 if results[repair].status != "SUCCEEDED":
@@ -238,6 +265,7 @@ class SkillDAGExecutor:
             error: str | None = None,
             recoverable: bool = False,
             safe_stop: bool = False,
+            restore_after_drop: bool = False,
         ) -> _Attempt:
             return _Attempt(
                 SkillExecutionResult(
@@ -250,6 +278,7 @@ class SkillDAGExecutor:
                 ),
                 recoverable,
                 safe_stop,
+                restore_after_drop,
             )
 
         context = self._get_context()
@@ -300,7 +329,9 @@ class SkillDAGExecutor:
             emitted.append(action)
             try:
                 feedback = self._dispatch(
-                    action, context.observation, registered.spec.requires_hitl
+                    action,
+                    context.observation,
+                    registered.spec.requires_hitl and node.skill not in self._autonomous_skills,
                 )
             except Exception as exc:
                 self._protected_steps.add(step_id)
@@ -329,11 +360,15 @@ class SkillDAGExecutor:
                     safe_stop=True,
                 )
             if not feedback.accepted:
+                restore_after_drop = self._confirmed_grasp_drop(
+                    action, context.observation, feedback
+                )
                 return outcome(
                     "NEEDS_RECOVERY",
                     feedback.error_code or "DISPATCH_REJECTED",
                     error=feedback.message or "action was rejected",
-                    recoverable=step_id not in self._protected_steps,
+                    recoverable=restore_after_drop or step_id not in self._protected_steps,
+                    restore_after_drop=restore_after_drop,
                 )
 
         observed = self._get_context().world_state
@@ -348,12 +383,34 @@ class SkillDAGExecutor:
                 recoverable=step_id not in self._protected_steps,
             )
         if verified:
-            evidence = hashlib.sha256(
-                f"{observed.state_id}:{observed.observation_id}:{step_id}".encode()
-            ).hexdigest()[:16]
-            self._ledger.record_committed(node, observed.timestamp_s, evidence)
-            self._publish_ledger()
+            self._commit(node, observed)
         return outcome("SUCCEEDED", "VERIFIED", verified=verified)
+
+    def _confirmed_grasp_drop(
+        self, action: ActionPayload, source: ObservationPayload, feedback: StepFeedback
+    ) -> bool:
+        observed = feedback.observation
+        return (
+            self._allow_simulated_grasp_recovery
+            and action.skill_name == "GRASP"
+            and not action.irreversible
+            and feedback.error_code == "GRASP_SLIP"
+            and feedback.physics_steps > 0
+            and observed is not None
+            and observed.episode_id == source.episode_id
+            and observed.clock_domain == source.clock_domain == "SIM_TIME_V1"
+            and observed.sim_time_s >= source.sim_time_s
+            and not observed.estop_engaged
+            and observed.active_effects.get("target_dropped") is True
+            and observed.active_effects.get("holding_object") is False
+        )
+
+    def _commit(self, node: ActionNode, observed: WorldState) -> None:
+        evidence = hashlib.sha256(
+            f"{observed.state_id}:{observed.observation_id}:{node.step_id}".encode()
+        ).hexdigest()[:16]
+        self._ledger.record_committed(node, observed.timestamp_s, evidence)
+        self._publish_ledger()
 
     def _generate(
         self, registered: RegisteredSkill, context: SkillContext, inputs: dict[str, Any]
@@ -412,15 +469,26 @@ class SkillDAGExecutor:
     ) -> _Recovery | None:
         current = self._get_context().world_state
         failed = dag.nodes[step_id]
-        repairs, repairable = self._find_repairs(dag, step_id, current.predicates)
         fallback = None
-        if not repairable and not fallback_used and not attempt.safe_stop:
-            fallback = self._fallback_dag(dag, step_id, current.predicates)
-            if fallback is not None:
-                fallback_node = fallback.nodes[fallback.order[0]]
-                predicted = current.predicates | dict.fromkeys(fallback_node.effects, True)
-                repairs, repairable = self._find_repairs(dag, step_id, predicted)
-        scope = repairs | {step_id}
+        if attempt.restore_after_drop:
+            # The original action advanced physics. Recover through a new skill ID while
+            # keeping that action protected, even if the recovery succeeds.
+            if not fallback_used:
+                fallback = self._fallback_dag(
+                    dag, step_id, current.predicates, restore_postconditions=True
+                )
+            repairs: set[str] = set()
+            repairable = fallback is not None
+            scope = repairs
+        else:
+            repairs, repairable = self._find_repairs(dag, step_id, current.predicates)
+            if not repairable and not fallback_used and not attempt.safe_stop:
+                fallback = self._fallback_dag(dag, step_id, current.predicates)
+                if fallback is not None:
+                    fallback_node = fallback.nodes[fallback.order[0]]
+                    predicted = current.predicates | dict.fromkeys(fallback_node.effects, True)
+                    repairs, repairable = self._find_repairs(dag, step_id, predicted)
+            scope = repairs | {step_id}
 
         # The core planner works on a local graph. Retain real observation evidence
         # for each committed node when projecting away unrelated dependencies.
@@ -469,7 +537,8 @@ class SkillDAGExecutor:
         steps_to_run = tuple(
             key
             for key in dag.order
-            if key == step_id or (key in repairs and key in plan.steps_to_run)
+            if (key == step_id and not attempt.restore_after_drop)
+            or (key in repairs and key in plan.steps_to_run)
         )
         if fallback is not None:
             steps_to_run = fallback.order + steps_to_run
@@ -494,7 +563,14 @@ class SkillDAGExecutor:
             return None
         return _Recovery(tuple(key for key in steps_to_run if key in repairs), fallback)
 
-    def _fallback_dag(self, dag: _DAG, step_id: str, predicates: dict[str, bool]) -> _DAG | None:
+    def _fallback_dag(
+        self,
+        dag: _DAG,
+        step_id: str,
+        predicates: dict[str, bool],
+        *,
+        restore_postconditions: bool = False,
+    ) -> _DAG | None:
         original = dag.skills[step_id].spec
         if original.fallback_skill is None or original.fallback_skill == original.name:
             return None
@@ -503,10 +579,14 @@ class SkillDAGExecutor:
         except KeyError:
             return None
         spec = fallback.spec
-        missing = set(_missing(predicates, original.preconditions))
-        if not missing.intersection(spec.postconditions) or _missing(
-            predicates, spec.preconditions
-        ):
+        effects = set(spec.postconditions)
+        if restore_postconditions:
+            applicable = bool(original.postconditions) and effects.issuperset(
+                original.postconditions
+            )
+        else:
+            applicable = not effects.isdisjoint(_missing(predicates, original.preconditions))
+        if not applicable or _missing(predicates, spec.preconditions):
             return None
         fallback_id = f"{step_id}:fallback"
         while fallback_id in dag.steps:
@@ -549,9 +629,14 @@ class SkillDAGExecutor:
                     if candidate not in ancestors or candidate in self._protected_steps:
                         continue
                     node = dag.nodes[candidate]
-                    if effect not in node.effects or (
-                        node.irreversible and self._ledger.is_committed(node)
-                    ):
+                    if effect not in node.effects:
+                        continue
+                    observed_drop = (
+                        self._allow_simulated_grasp_recovery
+                        and predicates.get("target_dropped") is True
+                        and "holding_object" in node.effects
+                    )
+                    if (node.irreversible or observed_drop) and self._ledger.is_committed(node):
                         continue
                     prerequisites = collect(candidate, repairs)
                     if prerequisites is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,26 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/policies",
     "src/bigsmall_harness/models",
     "src/bigsmall_harness/studio",
+    "src/bigsmall_harness/envs/bigsmall_franka.py",
+    "src/bigsmall_harness/envs/mujoco_rgbd.py",
     "apps/tabletop_arm_workstation/skills.py",
 )
+
+_MUJOCO_PRIVATE_FIELDS = frozenset({"_scene", "scene_parameters", "_data", "xpos"})
+
+
+def _online_nodes(tree: ast.Module, allow_offline_evaluator: bool) -> Iterator[ast.AST]:
+    for top_level in tree.body:
+        if (
+            allow_offline_evaluator
+            and isinstance(top_level, ast.ClassDef)
+            and top_level.name == "BigSmallFrankaAdapter"
+        ):
+            for member in top_level.body:
+                if not isinstance(member, ast.FunctionDef) or member.name != "evaluate_offline":
+                    yield from ast.walk(member)
+        else:
+            yield from ast.walk(top_level)
 
 
 @dataclass(frozen=True)
@@ -62,13 +81,17 @@ class LeakAuditReport:
 def audit_python_file(path: Path) -> list[LeakFinding]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
+    mujoco = path.name in {"bigsmall_franka.py", "mujoco_rgbd.py"}
     findings: list[LeakFinding] = []
-    for node in ast.walk(tree):
+    for node in _online_nodes(tree, path.name == "bigsmall_franka.py"):
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_GT_NAMES:
             findings.append(
                 LeakFinding(file=str(path), line=node.lineno, symbol=node.id, kind="name")
             )
-        elif isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_GT_NAMES:
+        elif isinstance(node, ast.Attribute) and (
+            node.attr in FORBIDDEN_GT_NAMES
+            or (mujoco and isinstance(node.ctx, ast.Load) and node.attr in _MUJOCO_PRIVATE_FIELDS)
+        ):
             findings.append(
                 LeakFinding(file=str(path), line=node.lineno, symbol=node.attr, kind="attribute")
             )

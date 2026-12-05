@@ -54,6 +54,14 @@
     "HitlSpec": {
       "additionalProperties": false,
       "properties": {
+        "autonomous_skills": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Autonomous Skills",
+          "type": "array"
+        },
         "require_all_actions": {
           "default": false,
           "title": "Require All Actions",
@@ -188,6 +196,18 @@
           "title": "Base Url",
           "type": "string"
         },
+        "base_url_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url Env"
+        },
         "max_latency_ms": {
           "default": 5000.0,
           "exclusiveMinimum": 0.0,
@@ -198,6 +218,18 @@
           "minLength": 1,
           "title": "Model",
           "type": "string"
+        },
+        "model_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Env"
         },
         "provider": {
           "enum": [
@@ -273,6 +305,15 @@
       },
       "title": "PerceptionSpec",
       "type": "object"
+    },
+    "PlanningMode": {
+      "enum": [
+        "llm_first",
+        "edge_only",
+        "routes_first",
+        "routes_only"
+      ],
+      "type": "string"
     },
     "PolicyDefinition": {
       "additionalProperties": false,
@@ -363,6 +404,16 @@
   },
   "additionalProperties": false,
   "properties": {
+    "allow_route_fallback": {
+      "default": true,
+      "title": "Allow Route Fallback",
+      "type": "boolean"
+    },
+    "attach_camera_frame": {
+      "default": false,
+      "title": "Attach Camera Frame",
+      "type": "boolean"
+    },
     "description": {
       "default": "",
       "title": "Description",
@@ -413,6 +464,10 @@
     },
     "perception": {
       "$ref": "#/$defs/PerceptionSpec"
+    },
+    "planning_mode": {
+      "$ref": "#/$defs/PlanningMode",
+      "default": "routes_first"
     },
     "policies": {
       "default": [],

@@ -31,7 +31,7 @@ from bigsmall_harness.core.safety import (
     StagePromotionValidator,
     get_safety_limits,
 )
-from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver
+from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver, EnvAdapterDriver
 from bigsmall_harness.drivers.hardware import BaseHardwareDriver
 from bigsmall_harness.icl import make_icl_tools, verify_package
 from bigsmall_harness.models import ModelGateway
@@ -312,6 +312,8 @@ class EmbodiedApp:
             mission_id=record.mission_id,
         )
 
+        capabilities = self.driver.capabilities()
+
         def context() -> SkillContext:
             control.checkpoint()
             obs, world = self.motion.observe(record.mission_id)
@@ -321,6 +323,7 @@ class EmbodiedApp:
                 toolkit=self._toolkit,
                 sandbox=self._sandbox,
                 fast_policy=self._policies.default_handle(),
+                driver_name=capabilities.driver_id,
             )
 
         def dispatch(
@@ -345,12 +348,19 @@ class EmbodiedApp:
                 self.motion.record_g4(payload)
             self.events.publish(event_type, payload, mission_id=record.mission_id)
 
+        simulation = self.spec.stage == "simulation" and capabilities.is_simulated
         executor = SkillDAGExecutor(
             self.skills,
             context,
             dispatch,
             emit=emit,
             max_retries=self.spec.middleware.max_local_retries,
+            autonomous_skills=self.spec.hitl.autonomous_skills if simulation else (),
+            allow_simulated_grasp_recovery=(
+                simulation
+                and isinstance(self.driver, EnvAdapterDriver)
+                and capabilities.driver_id == "bigsmall_franka"
+            ),
         )
         results = executor.execute(steps)
         control.checkpoint()

@@ -40,6 +40,18 @@ class EvidenceVerdict:
     bound_at_completion_m: float | None = None
 
 
+def finite_coordinates(raw: object, dimensions: int) -> tuple[float, ...] | None:
+    if not isinstance(raw, (tuple, list)) or len(raw) != dimensions:
+        return None
+    if any(type(value) not in (int, float) for value in raw):
+        return None
+    try:
+        coordinates = tuple(float(value) for value in raw)
+    except OverflowError:
+        return None
+    return coordinates if all(math.isfinite(value) for value in coordinates) else None
+
+
 def _number(value: object) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 

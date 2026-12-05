@@ -22,9 +22,25 @@ class ModelProfile(BaseModel):
     provider: Literal["openai", "openai_compatible", "ollama", "vllm", "offline"]
     base_url: str = ""
     model: str = Field(min_length=1)
+    base_url_env: str | None = None
+    model_env: str | None = None
     api_key_env: str | None = None
     timeout_s: float = Field(default=10.0, gt=0.0, allow_inf_nan=False)
     max_latency_ms: float = Field(default=5000.0, gt=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_environment(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        for field in ("model", "base_url"):
+            name = data.get(f"{field}_env")
+            if isinstance(name, str) and name:
+                override = os.getenv(name, "").strip()
+                if override:
+                    data[field] = override
+        return data
 
     @model_validator(mode="after")
     def validate_endpoint(self) -> ModelProfile:

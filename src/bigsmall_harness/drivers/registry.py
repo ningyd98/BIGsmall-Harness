@@ -68,6 +68,8 @@ def _compat_driver(
     kwargs = dict(adapter_kwargs or {})
     if name == "fake_arm":
         kwargs.setdefault("render_camera", True)
+    elif name == "bigsmall_franka":
+        kwargs["safety_limits"] = (safety_limits or SafetyLimits()).model_dump(mode="json")
     source: EnvAdapter | SubprocessBenchmarkHost
     if (transport or default_transport) == "subprocess":
         root = repo_root or default_repo_root()

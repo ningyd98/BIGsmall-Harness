@@ -14,6 +14,8 @@ from bigsmall_harness.middleware.scheduler import CollaborationMode
 from bigsmall_harness.models.gateway import ModelProfile
 from bigsmall_harness.skills import SkillStep
 
+type PlanningMode = Literal["llm_first", "edge_only", "routes_first", "routes_only"]
+
 
 class ConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -48,6 +50,7 @@ class MiddlewareSpec(ConfigModel):
 
 class HitlSpec(ConfigModel):
     require_all_actions: bool = False
+    autonomous_skills: tuple[str, ...] = ()
     timeout_s: float = Field(default=30, gt=0, allow_inf_nan=False)
 
 
@@ -78,6 +81,9 @@ class AppSpec(ConfigModel):
     skills: tuple[str, ...] = ("observe_workspace", "hold_position")
     skill_file: Path | None = None
     mission_routes: tuple[MissionRoute, ...] = ()
+    planning_mode: PlanningMode = "routes_first"
+    allow_route_fallback: bool = True
+    attach_camera_frame: bool = False
     models: tuple[ModelProfile, ...] = ()
     policies: tuple[PolicyDefinition, ...] = ()
     middleware: MiddlewareSpec = Field(default_factory=MiddlewareSpec)

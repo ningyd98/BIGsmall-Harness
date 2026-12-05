@@ -20,6 +20,7 @@ from PIL import Image
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from bigsmall_harness.core.clock import ClockDomain
+from bigsmall_harness.core.evidence import finite_coordinates as _finite_coordinates
 from bigsmall_harness.models import ModelGateway, ModelUnavailableError
 from bigsmall_harness.perception.models import EntityState, SceneGraph, WorldState
 from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
@@ -27,6 +28,19 @@ from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
 Vec3 = tuple[float, float, float]
 FrameKey = tuple[str, ClockDomain, str, float, str]
 _ZERO_VELOCITY: Vec3 = (0.0, 0.0, 0.0)
+_RGBD_SPEED_DEADBAND_M_S = 0.008
+_RGBD_SPEED_MARGIN = 1.25
+_RGBD_MIN_FRAME_INTERVAL_S = 0.0001
+_RGBD_BASELINE_GEOMETRIC_ERROR_M = 0.0025
+_RGBD_MEASUREMENTS = frozenset(
+    {
+        "online_target_center_m",
+        "online_goal_center_m",
+        "online_geometric_error_bound_m",
+        "online_goal_geometric_error_bound_m",
+        "online_valid_depth_fraction",
+    }
+)
 
 # Calibrated orthographic RGB-D sensor used by the opt-in fake workstation.
 SYNTHETIC_TABLETOP_CALIBRATION = "fake-tabletop-orthographic-v1"
@@ -57,12 +71,26 @@ def _vision_valid(observation: ObservationPayload) -> bool:
     return observation.sensor_status == "VALID" and observation.identity_status == "CONFIRMED"
 
 
-def _finite_coordinates(raw: Any, dimensions: int) -> tuple[float, ...] | None:
-    if not isinstance(raw, (tuple, list)) or len(raw) != dimensions:
-        return None
-    if any(type(value) not in {int, float} or not math.isfinite(value) for value in raw):
-        return None
-    return tuple(float(value) for value in raw)
+def _uses_online_rgbd(observation: ObservationPayload) -> bool:
+    return (
+        observation.calibration_version != SYNTHETIC_TABLETOP_CALIBRATION
+        and not _RGBD_MEASUREMENTS.isdisjoint(observation.metadata)
+    )
+
+
+def _nonnegative_bound(raw: Any) -> float | None:
+    bound = _finite_coordinates((raw,), 1)
+    return bound[0] if bound is not None and bound[0] >= 0.0 else None
+
+
+def _rgbd_geometric_error_m(observation: ObservationPayload, configured_m: float) -> float:
+    measured = _nonnegative_bound(observation.metadata.get("online_geometric_error_bound_m"))
+    if measured is not None:
+        return max(configured_m, measured)
+    depth = _finite_coordinates((observation.metadata.get("online_valid_depth_fraction"),), 1)
+    if depth is not None and 0.0 <= depth[0] <= 1.0:
+        return max(configured_m, _RGBD_BASELINE_GEOMETRIC_ERROR_M / max(0.1, depth[0]))
+    return configured_m
 
 
 @lru_cache(maxsize=8)
@@ -136,37 +164,90 @@ class ProprioStateNode(PerceptionNode):
             "container_handle_localized": False,
         }
         entities = dict(state.entities)
+        geometric_error_m = state.geometric_error_bound_m
         if observation.calibration_version == SYNTHETIC_TABLETOP_CALIBRATION:
             self._process_tabletop(observation, state, tcp, entities, predicates, proprio)
-            return state.model_copy(
-                update={"entities": entities, "predicates": predicates, "proprio": proprio}
-            )
-        if _vision_valid(observation):
-            center = _finite_coordinates(observation.metadata.get("online_target_center_m"), 3)
+        elif _uses_online_rgbd(observation):
+            geometric_error_m = _rgbd_geometric_error_m(observation, geometric_error_m)
+            self._process_rgbd(observation, state, tcp, geometric_error_m, entities, predicates)
+        elif _vision_valid(observation):
             xy = _finite_coordinates(observation.metadata.get("estimated_target_xy"), 2)
             if xy is not None:
                 proprio["estimated_target_xy"] = xy
-            if center is not None or xy is not None:
-                position = (center[0], center[1], center[2]) if center is not None else None
                 entities["target"] = EntityState(
                     entity_id="target",
                     label="目标物体",
-                    position_m=position,
-                    position_uncertainty_m=state.geometric_error_bound_m,
+                    position_uncertainty_m=geometric_error_m,
                     confidence=1.0,
                     observed_at_s=state.timestamp_s,
                     source_camera="overhead_rgbd",
                 )
                 predicates["target_visible"] = True
-            if center is not None:
-                predicates["target_localized"] = True
-                predicates["grasp_aligned"] = tcp is not None and math.dist(center, tcp[:3]) <= 0.02
         return state.model_copy(
             update={
                 "entities": entities,
                 "predicates": predicates,
                 "proprio": proprio,
+                "geometric_error_bound_m": geometric_error_m,
             }
+        )
+
+    @staticmethod
+    def _process_rgbd(
+        observation: ObservationPayload,
+        state: WorldState,
+        tcp: tuple[float, ...] | None,
+        target_error_m: float,
+        entities: dict[str, EntityState],
+        predicates: dict[str, bool],
+    ) -> None:
+        predicates["object_at_goal"] = False
+        if not _vision_valid(observation):
+            return
+
+        target = _finite_coordinates(observation.metadata.get("online_target_center_m"), 3)
+        goal = _finite_coordinates(observation.metadata.get("online_goal_center_m"), 3)
+        camera_id = observation.cameras[0].camera_id if observation.cameras else "overhead_rgbd"
+        goal_measurement = _nonnegative_bound(
+            observation.metadata.get("online_goal_geometric_error_bound_m")
+        )
+        goal_error_m = (
+            max(state.geometric_error_bound_m, goal_measurement)
+            if goal_measurement is not None
+            else target_error_m
+        )
+        for entity_id, label, position, error_m in (
+            ("target", "目标物体", target, target_error_m),
+            ("goal", "目标区", goal, goal_error_m),
+        ):
+            if position is not None:
+                entities[entity_id] = EntityState(
+                    entity_id=entity_id,
+                    label=label,
+                    position_m=(position[0], position[1], position[2]),
+                    position_uncertainty_m=error_m,
+                    confidence=1.0,
+                    observed_at_s=state.timestamp_s,
+                    source_camera=camera_id,
+                )
+
+        holding = observation.active_effects.get("holding_object") is True
+        aligned = observation.active_effects.get("grasp_aligned")
+        predicates.update(
+            target_visible=target is not None,
+            target_localized=target is not None,
+            goal_localized=goal is not None,
+            grasp_aligned=target is not None
+            and not holding
+            and (
+                aligned
+                if aligned is not None
+                else tcp is not None and math.dist(target, tcp[:3]) <= 0.02
+            ),
+            object_at_goal=target is not None
+            and goal is not None
+            and not holding
+            and observation.active_effects.get("object_at_goal", False),
         )
 
     @staticmethod
@@ -251,6 +332,10 @@ class _FrameMotion:
     key: FrameKey
     positions: dict[str, tuple[float, ...]]
     velocities: dict[str, Vec3]
+    context_hash: str | None
+    holding_object: bool | None
+    target_dropped: bool
+    online_target_bound_m_s: float
 
 
 class PerceptionPipeline:
@@ -283,37 +368,105 @@ class PerceptionPipeline:
         with self._lock:
             for node in self._nodes:
                 state = node.process(observation, state)
-            return self._with_bounds(state, key)
+            return self._with_bounds(observation, state, key)
 
-    def _with_bounds(self, state: WorldState, key: FrameKey) -> WorldState:
+    def _with_bounds(
+        self, observation: ObservationPayload, state: WorldState, key: FrameKey
+    ) -> WorldState:
+        previous = self._last_frame
+        online_rgbd = _uses_online_rgbd(observation) or (
+            previous is not None
+            and previous.key[:3] == key[:3]
+            and previous.context_hash == observation.context_hash
+        )
+        context_hash = observation.context_hash if online_rgbd else None
         positions: dict[str, tuple[float, ...]] = {
             name: entity.position_m
             for name, entity in state.entities.items()
             if entity.position_m is not None
         }
         xy = state.proprio.get("estimated_target_xy")
-        if xy is not None and "target" in state.entities and "target" not in positions:
+        if (
+            not online_rgbd
+            and xy is not None
+            and "target" in state.entities
+            and "target" not in positions
+        ):
             positions["target"] = xy
 
         velocities: dict[str, Vec3] = {}
-        previous = self._last_frame
-        if previous is not None and previous.key[:3] == key[:3]:
-            if previous.key == key:
-                velocities = previous.velocities
-            elif (dt_s := key[3] - previous.key[3]) > 0:
+        if previous is not None and (
+            previous.key[:3] != key[:3]
+            or previous.context_hash != context_hash
+            or (online_rgbd and key[3] < previous.key[3])
+        ):
+            previous = None
+
+        repeated = False
+        if previous is not None:
+            dt_s = key[3] - previous.key[3]
+            minimum_dt_s = _RGBD_MIN_FRAME_INTERVAL_S if online_rgbd else 0.0
+            repeated = previous.key == key or (online_rgbd and dt_s <= minimum_dt_s)
+            if repeated:
+                velocities = {
+                    name: v for name, v in previous.velocities.items() if name in positions
+                }
+            elif dt_s > minimum_dt_s:
                 for name, position in positions.items():
+                    if online_rgbd and name != "target":
+                        continue
                     old = previous.positions.get(name)
                     if old is not None and len(old) == len(position):
                         dx = (position[0] - old[0]) / dt_s
                         dy = (position[1] - old[1]) / dt_s
                         dz = (position[2] - old[2]) / dt_s if len(position) == 3 else 0.0
-                        velocities[name] = (dx, dy, dz)
-        if previous is None or previous.key[:3] != key[:3] or key[3] >= previous.key[3]:
-            self._last_frame = _FrameMotion(key, positions, velocities)
+                        if math.isfinite(math.hypot(dx, dy, dz)):
+                            velocities[name] = (dx, dy, dz)
+
+        predicates = state.predicates
+        holding = observation.active_effects.get("holding_object")
+        target_dropped = False
+        online_target_bound_m_s = 0.0
+        if online_rgbd:
+            previous_holding = previous.holding_object if previous is not None else None
+            target_dropped = (
+                holding is not True
+                and not predicates.get("object_at_goal", False)
+                and (
+                    observation.active_effects.get("target_dropped", False)
+                    or (previous_holding is True and holding is False)
+                    or (previous is not None and previous.target_dropped)
+                )
+            )
+            predicates = {**predicates, "target_dropped": target_dropped}
+            if holding is None:
+                holding = previous_holding
+            if previous is not None and "target" in velocities and holding is not True:
+                if repeated:
+                    online_target_bound_m_s = previous.online_target_bound_m_s
+                elif previous_holding is not True:
+                    # 搬起和放下的夹持位移仍记录为速度。G3 外部漂移预算来自自由物体。
+                    speed = math.hypot(*velocities["target"])
+                    online_target_bound_m_s = max(
+                        0.0, (speed - _RGBD_SPEED_DEADBAND_M_S) * _RGBD_SPEED_MARGIN
+                    )
+
+        if previous is None or key[3] >= previous.key[3]:
+            self._last_frame = _FrameMotion(
+                key,
+                positions,
+                velocities,
+                context_hash,
+                holding,
+                target_dropped,
+                online_target_bound_m_s,
+            )
 
         entities = {}
         geometric_error_m = max(state.geometric_error_bound_m, self._geometric_error_m)
-        motion_bound_m_s = max(state.motion_bound_m_s, self._motion_bound_m_s)
+        motion_bound_m_s = max(
+            state.motion_bound_m_s, self._motion_bound_m_s, online_target_bound_m_s
+        )
         for name, entity in state.entities.items():
             velocity = velocities.get(name, _ZERO_VELOCITY)
             explicit_speed = math.hypot(*entity.velocity_m_s)
@@ -323,10 +476,13 @@ class PerceptionPipeline:
             entities[name] = entity
             if name in positions:
                 geometric_error_m = max(geometric_error_m, entity.position_uncertainty_m)
-            motion_bound_m_s = max(motion_bound_m_s, speed, explicit_speed)
+            motion_bound_m_s = max(motion_bound_m_s, explicit_speed)
+            if not online_rgbd:
+                motion_bound_m_s = max(motion_bound_m_s, speed)
         return state.model_copy(
             update={
                 "entities": entities,
+                "predicates": predicates,
                 "geometric_error_bound_m": geometric_error_m,
                 "motion_bound_m_s": motion_bound_m_s,
             }

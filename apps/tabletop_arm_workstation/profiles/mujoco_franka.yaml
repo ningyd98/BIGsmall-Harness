@@ -8,9 +8,51 @@ driver:
   kwargs:
     mujoco_gl: egl
 safety_profile: default
-skills: [scan_workspace]
+perception:
+  geometric_error_bound_m: 0.0025
+skills:
+  - scan_workspace
+  - locate_object
+  - approach_grasp
+  - grasp
+  - transport_and_place
+  - recover_dropped_object
+  - home_arm
+hitl:
+  autonomous_skills: [grasp, recover_dropped_object]
+planning_mode: llm_first
+attach_camera_frame: true
+models:
+  - tier: edge
+    provider: ollama
+    base_url: http://127.0.0.1:11434
+    base_url_env: BIGSMALL_OLLAMA_BASE_URL
+    model: qwen3-vl-research:8b-instruct-q8_0
+    model_env: BIGSMALL_OLLAMA_MODEL
+    timeout_s: 30
+    max_latency_ms: 30000
 mission_routes:
-  - keywords: [扫描工作台, 观察工作台]
+  - keywords: [把目标物体搬到目标区, 搬运目标物体, 抓取搬运, 把方块抓起放到绿色目标区]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace
+      - step_id: locate
+        skill_name: locate_object
+        depends_on: [scan]
+      - step_id: approach
+        skill_name: approach_grasp
+        depends_on: [locate]
+      - step_id: grasp
+        skill_name: grasp
+        depends_on: [approach]
+      - step_id: place
+        skill_name: transport_and_place
+        depends_on: [grasp]
+  - keywords: [回初始位, 回到初始位, 复位机械臂, 机械臂复位]
+    steps:
+      - step_id: home
+        skill_name: home_arm
+  - keywords: [扫描工作台, 观察工作台, 只扫描确认目标是否移动]
     steps:
       - step_id: scan
         skill_name: scan_workspace

@@ -34,7 +34,7 @@ _FORMAT_GUIDE = """# LeRobot v2.1 数据集
 每行代表一个确认执行的动作，以实际下发前的在线观测作为训练输入。动作向量为
 末端绝对 XYZ（米）与夹爪指令（-1 打开，1 闭合）。夹爪指令按来源驱动的执行语义解码。
 未要求移动夹爪时，使用下发前的夹爪状态。真实采样时间、原始命令、技能步骤和决策参考
-观测见 `meta/provenance.jsonl`。
+观测见 `meta/provenance.jsonl`。无法表示为单步动作的复合运动会跳过。
 `timestamp` 按每个动作一帧的名义时间轴生成，不代表物理控制频率。
 
 如需训练，安装 PyArrow 后对相同会话重新执行 `replay export-lerobot --format parquet`，
@@ -216,6 +216,7 @@ def _sample(dispatch: _Dispatch, feedback: StudioEvent, robot_type: str) -> _Sam
         or not math.isclose(observed_at, dispatched_at, rel_tol=0, abs_tol=1e-6)
         or feedback_at < dispatched_at - 1e-6
         or not _actually_executed(feedback.payload)
+        or _mapping(feedback.payload.get("details")).get("compound_motion") is True
         or (
             "action_id" in feedback.payload
             and feedback.payload["action_id"] != action.get("action_id")

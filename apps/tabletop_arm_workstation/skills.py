@@ -12,11 +12,18 @@ from bigsmall_harness.skills import SkillContext, skill
 
 type Position = tuple[float, float, float]
 
+_MUJOCO_DRIVERS = frozenset({"bigsmall_franka", "mujoco_franka", "bigsmall_mujoco"})
+
 _POSITION_SCHEMA: dict[str, Any] = {
     "type": "array",
     "items": {"type": "number"},
     "minItems": 3,
     "maxItems": 3,
+}
+_NO_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
 }
 
 
@@ -40,16 +47,39 @@ def _observed_position(context: SkillContext, entity_id: str) -> Position:
     return entity.position_m
 
 
+def _mujoco_grasp(context: SkillContext, *, reapproach: bool = False) -> ActionPayload:
+    params = {"gripper": 1.0, "lift": True}
+    if reapproach:
+        params["reapproach"] = True
+    # 已对准时，合爪容差取 80 mm 张开宽度的一半，抬升仍需核验持物。
+    # 若需重新接近，继续使用 12 mm 运动容差。
+    return ActionPayload(
+        action_id=uuid4().hex,
+        kind="skill",
+        skill_name="GRASP",
+        target_object="target",
+        target_pose=_observed_position(context, "target"),
+        expected_duration_s=11.0 if reapproach else 5.0,
+        allowed_error_m=0.012 if reapproach else 0.040,
+        params=params,
+    )
+
+
 @skill(
     name="scan_workspace",
-    description="刷新工作台在线观测，可提供驱动工作坐标系中的 MoveIt 规划目标（米）",
-    input_schema={"type": "object", "properties": {"planning_target_m": _POSITION_SCHEMA}},
+    description="刷新工作台在线观测。MuJoCo 扫描使用空参数，MoveIt 可传入规划目标（米）",
+    input_schema={
+        "type": "object",
+        "properties": {"planning_target_m": _POSITION_SCHEMA},
+        "additionalProperties": False,
+    },
     preconditions=("estop_clear",),
     postconditions=("workspace_observed",),
     timeout_s=2.0,
 )
 def scan_workspace(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
-    del context
+    if context.driver_name in _MUJOCO_DRIVERS and inputs:
+        raise ValueError("MuJoCo 扫描工作台只接受空参数")
     position = _position_input(inputs, "planning_target_m")
     if position is None:
         yield ActionPayload(action_id=uuid4().hex, kind="observe")
@@ -60,6 +90,7 @@ def scan_workspace(context: SkillContext, inputs: dict[str, Any]) -> Iterable[Ac
 @skill(
     name="locate_object",
     description="从刷新后的在线观测定位目标物体的三维中心",
+    input_schema=_NO_INPUT_SCHEMA,
     preconditions=("workspace_observed",),
     postconditions=("target_localized",),
     timeout_s=2.0,
@@ -71,7 +102,8 @@ def locate_object(context: SkillContext, inputs: dict[str, Any]) -> Iterable[Act
 
 @skill(
     name="approach_grasp",
-    description="将空夹爪对准在线观测的目标中心",
+    description="将空夹爪移动到在线目标中心上方，再下探对准物体",
+    input_schema=_NO_INPUT_SCHEMA,
     preconditions=("target_localized", "hand_empty"),
     postconditions=("grasp_aligned",),
     timeout_s=2.0,
@@ -84,19 +116,25 @@ def approach_grasp(context: SkillContext, inputs: dict[str, Any]) -> Iterable[Ac
         skill_name="APPROACH",
         target_object="target",
         target_pose=_observed_position(context, "target"),
+        expected_duration_s=6.0 if context.driver_name in _MUJOCO_DRIVERS else 1.0,
     )
 
 
 @skill(
     name="grasp",
-    description="人工批准后闭合已对准的夹爪并核验持物反馈",
+    description="闭合已对准的夹爪并核验持物反馈，MuJoCo 抓取后抬升确认持物",
+    input_schema=_NO_INPUT_SCHEMA,
     preconditions=("target_localized", "grasp_aligned", "hand_empty"),
     postconditions=("holding_object",),
     requires_hitl=True,
+    fallback_skill="recover_dropped_object",
     timeout_s=2.0,
 )
 def grasp(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
-    del context, inputs
+    del inputs
+    if context.driver_name in _MUJOCO_DRIVERS:
+        yield _mujoco_grasp(context)
+        return
     yield ActionPayload(
         action_id=uuid4().hex,
         kind="skill",
@@ -108,28 +146,43 @@ def grasp(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPaylo
 
 @skill(
     name="transport_and_place",
-    description="将持有的物体搬到目标区并释放，核验目标区位置和放开状态",
-    input_schema={"type": "object", "properties": {"place_target_m": _POSITION_SCHEMA}},
+    description="把持物放到目标区并核验放置结果。MuJoCo 使用在线绿色目标区和空参数",
+    input_schema={
+        "type": "object",
+        "properties": {"place_target_m": _POSITION_SCHEMA},
+        "additionalProperties": False,
+    },
     preconditions=("holding_object", "goal_localized"),
     postconditions=("object_at_goal", "hand_empty", "gripper_open"),
+    fallback_skill="recover_dropped_object",
     irreversible=True,
     timeout_s=2.0,
 )
 def transport_and_place(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
-    position = _position_input(inputs, "place_target_m") or _observed_position(context, "goal")
+    mujoco = context.driver_name in _MUJOCO_DRIVERS
+    params = {"gripper": -1.0}
+    if mujoco:
+        if inputs:
+            raise ValueError("MuJoCo 放置使用在线观测的绿色目标区，只接受空参数")
+        position = _observed_position(context, "goal")
+        params["release"] = True
+    else:
+        position = _position_input(inputs, "place_target_m") or _observed_position(context, "goal")
     yield ActionPayload(
         action_id=uuid4().hex,
         kind="eef_pose",
         skill_name="PLACE",
         target_object="target",
         target_pose=position,
-        params={"gripper": -1.0},
+        expected_duration_s=10.0 if mujoco else 1.0,
+        params=params,
     )
 
 
 @skill(
     name="open_container",
     description="使用空夹爪操作已定位的把手并核验容器开合反馈",
+    input_schema=_NO_INPUT_SCHEMA,
     preconditions=("hand_empty", "container_handle_localized", "container_closed"),
     postconditions=("container_open",),
     irreversible=True,
@@ -148,7 +201,8 @@ def open_container(context: SkillContext, inputs: dict[str, Any]) -> Iterable[Ac
 
 @skill(
     name="recover_dropped_object",
-    description="人工批准后从重新定位的位置抓回掉落物并核验持物反馈",
+    description="依据掉落判定与重新观测到的位置，对准并抓回物体，核验持物反馈",
+    input_schema=_NO_INPUT_SCHEMA,
     preconditions=("target_dropped", "target_localized", "hand_empty"),
     postconditions=("holding_object",),
     requires_hitl=True,
@@ -158,6 +212,11 @@ def recover_dropped_object(
     context: SkillContext, inputs: dict[str, Any]
 ) -> Iterable[ActionPayload]:
     del inputs
+    if context.driver_name in _MUJOCO_DRIVERS:
+        yield _mujoco_grasp(
+            context, reapproach=context.world_state.predicates.get("grasp_aligned") is not True
+        )
+        return
     yield ActionPayload(
         action_id=uuid4().hex,
         kind="eef_pose",
@@ -166,3 +225,16 @@ def recover_dropped_object(
         target_pose=_observed_position(context, "target"),
         params={"gripper": 1.0},
     )
+
+
+@skill(
+    name="home_arm",
+    description="将机械臂移回初始位置，再刷新工作台观测",
+    input_schema=_NO_INPUT_SCHEMA,
+    preconditions=("estop_clear",),
+    postconditions=("workspace_observed",),
+    timeout_s=2.0,
+)
+def home_arm(context: SkillContext, inputs: dict[str, Any]) -> Iterable[ActionPayload]:
+    del context, inputs
+    yield ActionPayload(action_id=uuid4().hex, kind="skill", skill_name="HOME")

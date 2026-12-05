@@ -31,6 +31,7 @@ from bigsmall_harness.schemas import (
 from bigsmall_harness.schemas.models import BenchmarkTaskSpec, CapabilitiesSpec
 
 type OfflineEvaluator = Callable[[EmbodimentDriver], OfflineEvaluation]
+_SIMULATION_QUERIES = frozenset({"inject_fault", "reset_scene"})
 
 
 class EnvAdapterDriver(EmbodimentDriver):
@@ -208,9 +209,14 @@ class EnvAdapterDriver(EmbodimentDriver):
                     observation=obs,
                 )
             dry_run = self._stage == "dry_run"
+            native_observe = (
+                self._stage == "simulation"
+                and self._manifest is not None
+                and self._manifest.benchmark == "bigsmall_franka"
+            )
             if (
                 self._stage == "shadow"
-                or action.kind == "observe"
+                or (action.kind == "observe" and not native_observe)
                 or (dry_run and (not self._can_plan_dry_run or action.kind == "hold"))
             ):
                 return StepFeedback(
@@ -250,8 +256,17 @@ class EnvAdapterDriver(EmbodimentDriver):
 
     def query(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
+            if name in _SIMULATION_QUERIES and self._stage != "simulation":
+                raise PermissionError("仿真操作仅允许在 simulation 阶段使用")
             client, obs = self._require_connection()
-            return client.query(obs.episode_id, name, params)
+            result = client.query(obs.episode_id, name, params)
+            if name == "reset_scene":
+                initial = ObservationPayload.model_validate(result.get("observation"))
+                if initial.episode_id != obs.episode_id:
+                    raise ValueError("场景重置返回了不匹配的回合标识")
+                ensure_same_clock_domain(obs.clock_domain, initial.clock_domain)
+                result["observation"] = self._record(initial).model_dump(mode="json")
+            return result
 
     def _finish_benchmark_episode(self) -> OfflineEvaluation:
         with self._lock:

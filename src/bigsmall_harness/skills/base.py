@@ -65,6 +65,7 @@ class SkillContext:
     toolkit: ReadOnlyToolkit | Toolkit | None = None
     sandbox: SafeCodeSandbox | None = None
     fast_policy: object | None = None
+    driver_name: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.toolkit, Toolkit):
