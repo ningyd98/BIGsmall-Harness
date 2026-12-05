@@ -70,6 +70,7 @@ class FakeManipulationAdapter(EnvAdapter):
         self._slipped_once = False
         self._safety_violation = False
         self._active_effects: dict[str, bool] = {}
+        self._last_place_target_xy: tuple[float, float] | None = None
         self._reset_faults()
 
     def _reset_faults(self) -> None:
@@ -129,10 +130,12 @@ class FakeManipulationAdapter(EnvAdapter):
         self._shift_armed = False
         self._shifted_once = False
         self._reset_faults()
+        self._last_place_target_xy = None
         self._active_effects = {
             "scene_ready": True,
             "holding_object": False,
             "object_at_goal": False,
+            "object_placed": False,
         }
         return self.observe()
 
@@ -199,7 +202,14 @@ class FakeManipulationAdapter(EnvAdapter):
                 "available_sensors": (("overhead_rgbd",) if frame is not None else ())
                 + ("proprio", "gripper_encoder"),
                 "cameras": (frame,) if frame is not None else (),
-                "metadata": {"gripper_opening_m": self._finger_opening_m},
+                "metadata": {
+                    "gripper_opening_m": self._finger_opening_m,
+                    **(
+                        {"commanded_place_target_xy_m": list(self._last_place_target_xy)}
+                        if self._last_place_target_xy is not None
+                        else {}
+                    ),
+                },
             }
         )
 
@@ -411,15 +421,27 @@ class FakeManipulationAdapter(EnvAdapter):
                     self._holding = True
             self._finger_opening_m = 0.035 if self._holding else 0.004
             self._active_effects["holding_object"] = self._holding
+            if self._holding:
+                self._last_place_target_xy = None
+                self._active_effects["object_placed"] = False
         elif skill == "RELEASE" or skill == "PLACE":
             self._gripper_open = True
             self._finger_opening_m = 0.08
             if self._holding:
                 self._target = [self._tcp[0], self._tcp[1], 0.04]
+                self._last_place_target_xy = (float(self._tcp[0]), float(self._tcp[1]))
             self._holding = False
             self._active_effects["holding_object"] = False
             goal_dist = math.hypot(self._target[0] - self._goal[0], self._target[1] - self._goal[1])
             self._active_effects["object_at_goal"] = goal_dist <= 0.04
+            if self._last_place_target_xy is not None:
+                place_dist = math.hypot(
+                    self._target[0] - self._last_place_target_xy[0],
+                    self._target[1] - self._last_place_target_xy[1],
+                )
+                self._active_effects["object_placed"] = place_dist <= 0.04
+            else:
+                self._active_effects["object_placed"] = goal_dist <= 0.04
         elif self._tabletop and skill == "OPEN_CONTAINER":
             if not self._holding and math.dist(self._container_handle, self._tcp) <= 0.02:
                 self._container_open = True

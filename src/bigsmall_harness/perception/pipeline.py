@@ -169,7 +169,9 @@ class ProprioStateNode(PerceptionNode):
             self._process_tabletop(observation, state, tcp, entities, predicates, proprio)
         elif _uses_online_rgbd(observation):
             geometric_error_m = _rgbd_geometric_error_m(observation, geometric_error_m)
-            self._process_rgbd(observation, state, tcp, geometric_error_m, entities, predicates)
+            self._process_rgbd(
+                observation, state, tcp, geometric_error_m, entities, predicates, proprio
+            )
         elif _vision_valid(observation):
             xy = _finite_coordinates(observation.metadata.get("estimated_target_xy"), 2)
             if xy is not None:
@@ -193,6 +195,47 @@ class ProprioStateNode(PerceptionNode):
         )
 
     @staticmethod
+    def _build_table_anchors(
+        table_center: tuple[float, ...] | None,
+        bounds_xy: tuple[float, ...] | None,
+        goal: tuple[float, ...] | None,
+    ) -> dict[str, list[float]]:
+        anchors: dict[str, list[float]] = {}
+        if goal is not None:
+            anchors["goal"] = [round(goal[0], 5), round(goal[1], 5), round(goal[2], 5)]
+        if table_center is None:
+            return anchors
+        z = round(table_center[2], 5)
+        cx = round(max(0.18, min(0.60, table_center[0])), 5)
+        cy = round(max(-0.32, min(0.32, table_center[1])), 5)
+        anchors["table_center"] = [cx, cy, z]
+        if bounds_xy is not None:
+            rx0 = max(bounds_xy[0] + 0.16, 0.18)
+            rx1 = min(bounds_xy[1] - 0.16, 0.60)
+            ry0 = max(bounds_xy[2] + 0.12, -0.32)
+            ry1 = min(bounds_xy[3] - 0.12, 0.32)
+            if rx0 <= rx1 and ry0 <= ry1:
+                x_mid = round(cx, 5)
+                y_mid = round(cy, 5)
+                x_lo = round(rx0, 5)
+                x_hi = round(rx1, 5)
+                y_lo = round(ry0, 5)
+                y_hi = round(ry1, 5)
+                anchors.update(
+                    {
+                        "table_left": [x_lo, y_mid, z],
+                        "table_right": [x_hi, y_mid, z],
+                        "table_upper": [x_mid, y_hi, z],
+                        "table_lower": [x_mid, y_lo, z],
+                        "table_upper_left": [x_lo, y_hi, z],
+                        "table_upper_right": [x_hi, y_hi, z],
+                        "table_lower_left": [x_lo, y_lo, z],
+                        "table_lower_right": [x_hi, y_lo, z],
+                    }
+                )
+        return anchors
+
+    @staticmethod
     def _process_rgbd(
         observation: ObservationPayload,
         state: WorldState,
@@ -200,13 +243,18 @@ class ProprioStateNode(PerceptionNode):
         target_error_m: float,
         entities: dict[str, EntityState],
         predicates: dict[str, bool],
+        proprio: dict[str, Any],
     ) -> None:
         predicates["object_at_goal"] = False
+        predicates["object_placed"] = False
+        predicates["table_localized"] = False
         if not _vision_valid(observation):
             return
 
         target = _finite_coordinates(observation.metadata.get("online_target_center_m"), 3)
         goal = _finite_coordinates(observation.metadata.get("online_goal_center_m"), 3)
+        table_center = _finite_coordinates(observation.metadata.get("online_table_center_m"), 3)
+        table_bounds = _finite_coordinates(observation.metadata.get("online_table_bounds_xy_m"), 4)
         camera_id = observation.cameras[0].camera_id if observation.cameras else "overhead_rgbd"
         goal_measurement = _nonnegative_bound(
             observation.metadata.get("online_goal_geometric_error_bound_m")
@@ -219,6 +267,7 @@ class ProprioStateNode(PerceptionNode):
         for entity_id, label, position, error_m in (
             ("target", "目标物体", target, target_error_m),
             ("goal", "目标区", goal, goal_error_m),
+            ("table_center", "桌子正中心", table_center, goal_error_m),
         ):
             if position is not None:
                 entities[entity_id] = EntityState(
@@ -230,13 +279,30 @@ class ProprioStateNode(PerceptionNode):
                     observed_at_s=state.timestamp_s,
                     source_camera=camera_id,
                 )
+        if table_bounds is not None:
+            proprio["table_bounds_xy_m"] = [round(v, 5) for v in table_bounds]
+        anchors = ProprioStateNode._build_table_anchors(table_center, table_bounds, goal)
+        if anchors:
+            proprio["table_anchors_m"] = anchors
 
         holding = observation.active_effects.get("holding_object") is True
         aligned = observation.active_effects.get("grasp_aligned")
+        at_goal = (
+            target is not None
+            and goal is not None
+            and not holding
+            and observation.active_effects.get("object_at_goal", False)
+        )
+        placed = (
+            target is not None
+            and not holding
+            and observation.active_effects.get("object_placed", at_goal)
+        )
         predicates.update(
             target_visible=target is not None,
             target_localized=target is not None,
             goal_localized=goal is not None,
+            table_localized=table_center is not None,
             grasp_aligned=target is not None
             and not holding
             and (
@@ -244,10 +310,8 @@ class ProprioStateNode(PerceptionNode):
                 if aligned is not None
                 else tcp is not None and math.dist(target, tcp[:3]) <= 0.02
             ),
-            object_at_goal=target is not None
-            and goal is not None
-            and not holding
-            and observation.active_effects.get("object_at_goal", False),
+            object_at_goal=at_goal,
+            object_placed=placed,
         )
 
     @staticmethod
@@ -279,9 +343,18 @@ class ProprioStateNode(PerceptionNode):
         closed = measured.get("container_closed")
         # Two mutually exclusive marker states are needed for a reliable lid reading.
         handle = (opened or closed) if (opened is None) != (closed is None) else None
+        proprio["table_anchors_m"] = {
+            **({"goal": [round(v, 5) for v in goal]} if goal is not None else {}),
+            "table_center": [0.40, 0.0, 0.04],
+            "table_left": [0.25, 0.0, 0.04],
+            "table_right": [0.55, 0.0, 0.04],
+            "table_upper": [0.40, 0.20, 0.04],
+            "table_lower": [0.40, -0.20, 0.04],
+        }
         for entity_id, label, position in (
             ("target", "目标物体", target),
             ("goal", "目标区", goal),
+            ("table_center", "桌子正中心", (0.40, 0.0, 0.04)),
             ("container_handle", "容器把手", handle),
         ):
             if position is not None:
@@ -322,6 +395,21 @@ class ProprioStateNode(PerceptionNode):
             and target is not None
             and goal is not None
             and math.dist(target, goal) <= 0.04,
+            object_placed=open_empty
+            and target is not None
+            and (
+                (
+                    (
+                        place_xy := _finite_coordinates(
+                            observation.metadata.get("commanded_place_target_xy_m"), 2
+                        )
+                    )
+                    is not None
+                    and math.hypot(target[0] - place_xy[0], target[1] - place_xy[1]) <= 0.04
+                )
+                or (goal is not None and math.dist(target, goal) <= 0.04)
+            ),
+            table_localized=True,
             container_open=handle is not None and opened is not None,
             container_closed=handle is not None and closed is not None,
         )
@@ -436,6 +524,7 @@ class PerceptionPipeline:
             target_dropped = (
                 holding is not True
                 and not predicates.get("object_at_goal", False)
+                and not predicates.get("object_placed", False)
                 and (
                     observation.active_effects.get("target_dropped", False)
                     or (previous_holding is True and holding is False)

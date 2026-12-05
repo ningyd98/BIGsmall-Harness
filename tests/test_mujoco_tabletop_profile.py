@@ -144,17 +144,30 @@ def test_mujoco_recovery_grasp_uses_relocalized_pose(tmp_path: Path, aligned: bo
 
 
 @pytest.mark.parametrize("driver_name", ["mujoco_franka", "bigsmall_franka", "bigsmall_mujoco"])
-def test_mujoco_scan_and_place_reject_user_coordinates(tmp_path: Path, driver_name: str) -> None:
+def test_mujoco_scan_rejects_user_coordinates_while_place_accepts_spatial_inputs(
+    tmp_path: Path, driver_name: str
+) -> None:
     with _offline_workstation(tmp_path) as app:
         observation, world = app.motion.observe()
         context = SkillContext(world, observation, driver_name=driver_name)
-        for skill_name, key in (
-            ("scan_workspace", "planning_target_m"),
-            ("transport_and_place", "place_target_m"),
-        ):
-            registered = app.skills.get(skill_name)
-            with pytest.raises(ValueError, match="MuJoCo"):
-                tuple(registered.implementation(context, {key: [0.4, 0.1, 0.05]}))
+        scan = app.skills.get("scan_workspace")
+        with pytest.raises(ValueError, match="MuJoCo"):
+            tuple(scan.implementation(context, {"planning_target_m": [0.4, 0.1, 0.05]}))
+
+        place = app.skills.get("transport_and_place")
+        (action_center,) = place.implementation(context, {"anchor": "table_center"})
+        assert action_center.target_pose is not None
+        assert action_center.target_pose[:2] == pytest.approx((0.40, 0.0), abs=1e-4)
+        assert action_center.params.get("release") is True
+
+        (action_offset,) = place.implementation(
+            context, {"anchor": "table_center", "offset_xy_m": [0.12, -0.08]}
+        )
+        assert action_offset.target_pose is not None
+        assert action_offset.target_pose[:2] == pytest.approx((0.52, -0.08), abs=1e-4)
+
+        with pytest.raises(ValueError, match="安全工作空间"):
+            tuple(place.implementation(context, {"place_target_m": [1.2, 0.0, 0.0]}))
 
 
 def test_mujoco_aligned_grasp_tolerates_partial_occlusion_within_jaw_span(tmp_path: Path) -> None:

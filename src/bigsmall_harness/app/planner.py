@@ -47,6 +47,8 @@ _ONLINE_PREDICATES = frozenset(
         "estop_clear",
         "estop_engaged",
         "object_at_goal",
+        "object_placed",
+        "table_localized",
     }
 )
 _OPPOSITE_PREDICATE = {
@@ -78,7 +80,11 @@ _SYSTEM_PROMPT = (
     "持物与空手、夹爪打开与关闭、急停解除与触发是互斥状态，以最近的祖先效果为准。"
     "即使已有在线观测，也要保留用户明确要求的观察、刷新和定位步骤。"
     "按用户要求的次序声明依赖，仅安排完成任务所需的技能。"
-    "由在线定位技能提供位置时使用空参数，不猜测坐标。"
+    "定位与抓取无需传坐标；调用 transport_and_place 时按用户指定落点填 inputs："
+    '绿框用 {} 或 {"anchor": "goal"}，桌子正中心用 {"anchor": "table_center"}，'
+    "桌面其他方位用对应 anchor，相对偏移加 offset_xy_m([dx,dy]米，右+X上+Y)，"
+    "也可传 place_target_m 或 image_uv；严禁忽略用户指定落点。"
+    "仅查询/查看桌面时也必须输出至少 1 个观测步骤（如 scan_workspace），严禁输出空 steps。"
 )
 _THINK_PATTERN = r"</?think\s*>"
 _THINK_TAG = re.compile(_THINK_PATTERN, re.IGNORECASE)
@@ -458,7 +464,7 @@ class NaturalLanguageDAGPlanner:
         estop = predicates.get("estop_engaged")
         if estop is None and (estop_clear := predicates.get("estop_clear")) is not None:
             estop = not estop_clear
-        return {
+        summary: dict[str, Any] = {
             "entities": [
                 {
                     "entity_id": entity.entity_id,
@@ -472,6 +478,12 @@ class NaturalLanguageDAGPlanner:
             "holding_object": predicates.get("holding_object"),
             "estop_engaged": estop,
         }
+        if "table_center" in world.entities or world.proprio.get("table_anchors_m"):
+            summary["spatial_frame"] = "顶视图向右为 +X、向上为 +Y（单位：米）"
+        bounds = world.proprio.get("table_bounds_xy_m")
+        if isinstance(bounds, list) and len(bounds) == 4:
+            summary["table_bounds_xy_m"] = bounds
+        return summary
 
     def _validated_steps(
         self, steps: list[_PlanStepPayload], predicates: Mapping[str, bool]

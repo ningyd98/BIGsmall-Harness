@@ -14,7 +14,12 @@ import numpy as np
 
 from bigsmall_harness.core.clock import SIM_EPOCH_UTC
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
-from bigsmall_harness.envs.mujoco_rgbd import geometric_error_bound_m, measure_goal, perturb_depth
+from bigsmall_harness.envs.mujoco_rgbd import (
+    geometric_error_bound_m,
+    measure_goal,
+    measure_table_surface,
+    perturb_depth,
+)
 from bigsmall_harness.schemas import (
     ActionPayload,
     BenchmarkManifestV1,
@@ -91,6 +96,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
         self._invalid_depth_fraction = 0.0
         self._target_dropped = False
         self._grasp_tcp_z: float | None = None
+        self._last_place_target_xy: tuple[float, float] | None = None
         self._slip_friction_restore: dict[str, float] = {}
         self._jog_orientation = _RESET_ORIENTATION
 
@@ -140,6 +146,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
         self._invalid_depth_fraction = 0.0
         self._target_dropped = False
         self._grasp_tcp_z = None
+        self._last_place_target_xy = None
         self._slip_friction_restore.clear()
         self._jog_orientation = _RESET_ORIENTATION
 
@@ -231,6 +238,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
         )
         goal_measurement = measure_goal(cam)
         goal = goal_measurement.center
+        table_surface = measure_table_surface(cam)
         meta: dict[str, Any] = {
             "online_target_pixels": measurement.pixels,
             "online_valid_depth_fraction": round(measurement.valid_fraction, 4),
@@ -249,6 +257,10 @@ class BigSmallFrankaAdapter(EnvAdapter):
             meta["online_target_center_m"] = [round(c, 5) for c in target]
         if goal is not None:
             meta["online_goal_center_m"] = [round(c, 5) for c in goal]
+        if table_surface.center is not None:
+            meta["online_table_center_m"] = [round(c, 5) for c in table_surface.center]
+        if table_surface.bounds_xy is not None:
+            meta["online_table_bounds_xy_m"] = [round(c, 5) for c in table_surface.bounds_xy]
         holding = state.holding_object_id is not None
         tcp = (float(state.tcp_pose.x), float(state.tcp_pose.y), float(state.tcp_pose.z))
         aligned = (
@@ -263,7 +275,14 @@ class BigSmallFrankaAdapter(EnvAdapter):
             and goal is not None
             and math.dist(target[:2], goal[:2]) <= 0.065
         )
-        if at_goal:
+        placed = (
+            not holding
+            and target is not None
+            and math.dist(target[:2], self._last_place_target_xy) <= 0.075
+            if self._last_place_target_xy is not None
+            else at_goal
+        )
+        if at_goal or placed:
             self._target_dropped = False
         return ObservationPayload(
             observation_id=rgbd.observation_id,
@@ -286,6 +305,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
                 "holding_object": holding,
                 "grasp_aligned": aligned,
                 "object_at_goal": at_goal,
+                "object_placed": placed,
                 "target_dropped": self._target_dropped and not holding,
             },
             metadata=meta,
@@ -521,6 +541,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
         if error is not None:
             return error, compound
         self._grasp_tcp_z = float(self._robot.get_state().tcp_pose.z)
+        self._last_place_target_xy = None
         self._target_dropped = False
         if lift:
             return self._lift(), True
@@ -603,6 +624,7 @@ class BigSmallFrankaAdapter(EnvAdapter):
         error = self._motion_error(self._robot.release())
         if error is not None:
             return error, True
+        self._last_place_target_xy = (float(target.x), float(target.y))
         self._grasp_tcp_z = None
         return self._retreat(retreat), True
 
