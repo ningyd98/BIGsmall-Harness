@@ -62,7 +62,7 @@ def _workstation(tmp_path: Path, *, disturbed: bool) -> EmbodiedApp:
     sample = repo / "apps/tabletop_arm_workstation"
     spec = AppSpec.from_yaml(sample / "app.yaml", profile=sample / "profiles/mujoco_franka.yaml")
     assert not any(word in _INSTRUCTION for route in spec.mission_routes for word in route.keywords)
-    (profile,) = spec.models
+    (profile,) = [m for m in spec.models if m.tier == "edge"]
     local = profile.model_copy(update={"base_url": "http://127.0.0.1:11434"})
     try:
         with httpx.Client(trust_env=False, timeout=1) as client:

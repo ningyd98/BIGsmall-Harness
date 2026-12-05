@@ -113,7 +113,11 @@ def test_mujoco_profile_resolves_local_model_environment_overrides(
     spec = AppSpec.from_yaml(_APP, profile=_PROFILES / "mujoco_franka.yaml")
 
     assert spec.planning_mode == "llm_first"
-    (edge,) = spec.models
+    cloud_profiles = [m for m in spec.models if m.tier == "cloud"]
+    edge_profiles = [m for m in spec.models if m.tier == "edge"]
+    assert len(cloud_profiles) == 1
+    assert len(edge_profiles) == 1
+    (edge,) = edge_profiles
     assert edge.tier == "edge" and edge.provider == "ollama"
     assert edge.model == "qwen3-vl-candidate:4b-instruct"
     assert edge.base_url == "http://127.0.0.1:11435"

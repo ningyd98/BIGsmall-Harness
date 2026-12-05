@@ -233,7 +233,7 @@ class EmbodiedApp:
                 if perception.edge_scene_profile is not None:
                     profiles = [
                         p
-                        for p in self.spec.models
+                        for p in self.models.profiles
                         if p.tier == "edge" and p.model == perception.edge_scene_profile
                     ]
                     if not profiles:
@@ -423,7 +423,8 @@ class EmbodiedApp:
         from bigsmall_harness.app.planner import NaturalLanguageDAGPlanner, PlanValidationError
 
         edge_configured = any(
-            profile.tier == "edge" and profile.provider != "offline" for profile in self.spec.models
+            profile.tier == "edge" and profile.provider != "offline"
+            for profile in self.models.profiles
         )
         last_tier: ModelTier | None = None
         calls = spent_tokens = 0
@@ -463,7 +464,7 @@ class EmbodiedApp:
                 profile.tier == response.tier
                 and profile.model == response.model
                 and profile.supports_vision
-                for profile in self.spec.models
+                for profile in self.models.profiles
             ):
                 sent_bytes += len(json.dumps(camera_content).encode())
             self.motion.account_model(
@@ -478,14 +479,14 @@ class EmbodiedApp:
             return response
 
         try:
-            if not self.spec.models:
+            if not self.models.profiles:
                 raise ModelUnavailableError("应用未配置规划模型")
             observation, world = self.motion.observe(record.mission_id)
             planner = NaturalLanguageDAGPlanner(
                 self.skill_specs(), allow_legacy_array=mode == "routes_first"
             )
             attach_camera = self.spec.attach_camera_frame and any(
-                profile.supports_vision for profile in self.spec.models
+                profile.supports_vision for profile in self.models.profiles
             )
             plan = planner.plan(
                 record.instruction,

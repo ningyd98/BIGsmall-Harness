@@ -399,7 +399,7 @@ class NaturalLanguageDAGPlanner:
             self._system_prompt += (
                 "完整抓放且用户要求先观察定位时，按五步编排，后续步骤显式依赖前一步。"
                 + " → ".join(_PICK_AND_PLACE)
-                + "。仅查看桌面时只安排观测所需技能。"
+                + "。仅查看桌面时只安排观测所需技能，仅回初始位/复位时只安排 home_arm。"
             )
 
     def plan(

@@ -95,12 +95,20 @@ def _models_endpoint(profile: ModelProfile) -> str:
     return f"{chat_endpoint.removesuffix('/chat/completions')}/models"
 
 
-def _auth_headers(profile: ModelProfile) -> dict[str, str]:
+def _resolve_api_key(profile: ModelProfile, runtime_key: str | None = None) -> str:
+    if runtime_key is not None and runtime_key.strip():
+        return runtime_key.strip()
     if not profile.api_key_env:
-        return {}
-    token = os.getenv(profile.api_key_env, "").strip()
+        return ""
+    return os.getenv(profile.api_key_env, "").strip()
+
+
+def _auth_headers(profile: ModelProfile, runtime_key: str | None = None) -> dict[str, str]:
+    token = _resolve_api_key(profile, runtime_key)
     if not token:
-        raise ModelUnavailableError("模型 API 密钥环境变量未设置")
+        if profile.api_key_env:
+            raise ModelUnavailableError(f"模型 API 密钥环境变量 {profile.api_key_env} 未设置")
+        return {}
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -209,10 +217,78 @@ class ModelGateway:
         self._lock = Lock()
         self._cloud_degraded = False
         self._consecutive_timeouts = 0
+        self._runtime_api_keys: dict[ModelProfile, str] = {}
         self._last_latency_ms: dict[ModelProfile, float] = {}
         self._current_tier: ModelTier | Literal["offline"] = (
             "cloud" if self._cloud else "edge" if self._edge else "offline"
         )
+
+    @property
+    def profiles(self) -> tuple[ModelProfile, ...]:
+        with self._lock:
+            return self._profiles
+
+    def configure_cloud(
+        self, profile: ModelProfile, *, api_key: str | None = None
+    ) -> dict[str, Any]:
+        """在进程内存中热更新云端大模型配置（API Key 永不落盘，也不在响应中回显）。"""
+        if profile.tier != "cloud":
+            raise ValueError("云端配置仅支持 tier='cloud'")
+        if profile.provider == "offline":
+            raise ValueError("云端配置不支持 offline 提供商")
+        with self._lock:
+            edge_profiles = tuple(p for p in self._profiles if p.tier != "cloud")
+            self._profiles = (profile, *edge_profiles)
+            self._cloud = (profile,)
+            self._edge = tuple(p for p in edge_profiles if p.provider != "offline")
+            self._runtime_api_keys = {
+                k: v for k, v in self._runtime_api_keys.items() if k.tier != "cloud"
+            }
+            if api_key is not None and api_key.strip():
+                self._runtime_api_keys[profile] = api_key.strip()
+            self._cloud_degraded = False
+            self._consecutive_timeouts = 0
+            self._current_tier = "cloud"
+        if self._emit is not None:
+            self._emit(
+                "model_configured",
+                {
+                    "action": "configure_cloud",
+                    "provider": profile.provider,
+                    "base_url": profile.base_url,
+                    "model": profile.model,
+                    "supports_vision": profile.supports_vision,
+                },
+            )
+        return self.check_health()
+
+    def clear_cloud(self) -> dict[str, Any]:
+        """移除运行时云端配置及内存密钥，切回本地边端模型。"""
+        with self._lock:
+            edge_profiles = tuple(p for p in self._profiles if p.tier != "cloud")
+            self._profiles = edge_profiles
+            self._cloud = ()
+            self._edge = tuple(p for p in edge_profiles if p.provider != "offline")
+            self._runtime_api_keys = {
+                k: v for k, v in self._runtime_api_keys.items() if k.tier != "cloud"
+            }
+            self._cloud_degraded = False
+            self._consecutive_timeouts = 0
+            self._current_tier = "edge" if self._edge else "offline"
+        if self._emit is not None:
+            self._emit("model_configured", {"action": "clear_cloud"})
+        return self.check_health()
+
+    def reset_cloud_circuit(self) -> dict[str, Any]:
+        """手动重置云端熔断状态，恢复云端优先路由。"""
+        with self._lock:
+            self._cloud_degraded = False
+            self._consecutive_timeouts = 0
+            if self._cloud:
+                self._current_tier = "cloud"
+        if self._emit is not None:
+            self._emit("model_configured", {"action": "reset_cloud_circuit"})
+        return self.check_health()
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -220,44 +296,65 @@ class ModelGateway:
 
     def check_health(self) -> dict[str, Any]:
         """查询模型目录，返回可用性、路由状态以及探测和补全请求的耗时。"""
-        probes = [self._probe(profile) for profile in self._profiles]
+        with self._lock:
+            profiles = self._profiles
+            runtime_keys = dict(self._runtime_api_keys)
+        probes = [self._probe(profile, runtime_keys.get(profile)) for profile in profiles]
         with self._lock:
             status = self._status_snapshot()
-            for profile, result, probe in zip(
-                self._profiles, status["profiles"], probes, strict=True
-            ):
-                result.update(probe, last_latency_ms=self._last_latency_ms.get(profile))
+            probe_map = dict(zip(profiles, probes, strict=True))
+            for profile, result in zip(self._profiles, status["profiles"], strict=True):
+                probe = probe_map.get(profile)
+                if probe is not None:
+                    result.update(probe, last_latency_ms=self._last_latency_ms.get(profile))
         return status
 
     def _status_snapshot(self) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        for profile in self._profiles:
+            item = profile.model_dump(mode="json")
+            item["api_key_configured"] = bool(
+                _resolve_api_key(profile, self._runtime_api_keys.get(profile))
+            ) or (profile.api_key_env is None and profile.provider != "offline")
+            items.append(item)
         return {
-            "profiles": [profile.model_dump(mode="json") for profile in self._profiles],
+            "profiles": items,
             "current_tier": self._current_tier,
             "cloud_degraded": self._cloud_degraded,
             "consecutive_timeouts": self._consecutive_timeouts,
         }
 
-    def _probe(self, profile: ModelProfile) -> dict[str, Any]:
+    def _probe(self, profile: ModelProfile, runtime_key: str | None = None) -> dict[str, Any]:
         if profile.provider == "offline":
             return {"available": False, "probe_latency_ms": None, "error": "离线配置没有模型端点"}
         try:
-            headers = _auth_headers(profile)
+            headers = _auth_headers(profile, runtime_key)
         except ModelUnavailableError as exc:
             return {"available": False, "probe_latency_ms": None, "error": str(exc)}
 
         timeout = min(_HEALTH_TIMEOUT_S, profile.timeout_s, profile.max_latency_ms / 1000.0)
         start = self._monotonic()
         error = None
+        note: str | None = None
         try:
             with self._client(profile, timeout=timeout) as client:
                 response = client.get(_models_endpoint(profile), headers=headers)
                 response.raise_for_status()
             if not _model_is_listed(profile, response.json()):
-                error = "端点未列出配置的模型"
+                if profile.tier == "cloud":
+                    note = "模型目录未列出该名称，将在首次调用时实测"
+                else:
+                    error = "端点未列出配置的模型"
         except httpx.TimeoutException:
             error = "模型健康探测超时"
         except httpx.HTTPStatusError as exc:
-            error = f"模型健康探测返回 HTTP {exc.response.status_code}"
+            code = exc.response.status_code
+            if profile.tier == "cloud" and code in (404, 405):
+                note = f"端点未开放 /models 目录（HTTP {code}），将在首次调用时实测"
+            elif code in (401, 403):
+                error = f"API 密钥鉴权失败（HTTP {code}）"
+            else:
+                error = f"模型健康探测返回 HTTP {code}"
         except (httpx.HTTPError, httpx.InvalidURL):
             error = "无法连接模型端点"
         except ValueError:
@@ -265,7 +362,7 @@ class ModelGateway:
         return {
             "available": error is None,
             "probe_latency_ms": (self._monotonic() - start) * 1000.0,
-            "error": error,
+            "error": error or note,
         }
 
     def _client(self, profile: ModelProfile, *, timeout: float) -> httpx.Client:
@@ -370,7 +467,9 @@ class ModelGateway:
         *,
         camera_content: dict[str, Any] | None,
     ) -> ModelResponse:
-        headers = _auth_headers(profile)
+        with self._lock:
+            runtime_key = self._runtime_api_keys.get(profile)
+        headers = _auth_headers(profile, runtime_key)
         if camera_content is not None and profile.supports_vision:
             messages = _append_camera_content(messages, camera_content)
         payload = {

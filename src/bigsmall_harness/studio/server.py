@@ -21,6 +21,7 @@ from bigsmall_harness.app import EmbodiedApp, HitlDecision, StudioEvent
 from bigsmall_harness.app.events import read_session_events
 from bigsmall_harness.app.runtime import JogGripper
 from bigsmall_harness.app.spec import PlanningMode
+from bigsmall_harness.models.gateway import ModelProfile
 from bigsmall_harness.studio.session_io import export_session_html, export_session_rerun
 
 _SIMULATION_OPERATIONS = {
@@ -58,6 +59,18 @@ class JogRequest(_RequestModel):
 
 class PlanningModeRequest(_RequestModel):
     planning_mode: PlanningMode
+
+
+class CloudModelConfigRequest(_RequestModel):
+    provider: Literal["openai", "openai_compatible"] = "openai_compatible"
+    base_url: str = Field(min_length=8, max_length=512)
+    model: str = Field(min_length=1, max_length=200)
+    api_key: str | None = Field(default=None, max_length=512, repr=False)
+    api_key_env: str | None = Field(default="OPENAI_API_KEY", max_length=120)
+    supports_vision: bool = True
+    timeout_s: float = Field(default=30.0, gt=0.0, le=120.0)
+    max_latency_ms: float = Field(default=25000.0, gt=0.0, le=120000.0)
+    reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
 
 
 def _same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
@@ -157,6 +170,34 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
     @app.post("/api/models/mode")
     def set_model_mode(payload: PlanningModeRequest) -> dict[str, PlanningMode]:
         return {"planning_mode": embodied_app.set_planning_mode(payload.planning_mode)}
+
+    @app.post("/api/models/cloud")
+    async def configure_cloud_model(payload: CloudModelConfigRequest) -> dict[str, Any]:
+        profile = ModelProfile(
+            tier="cloud",
+            provider=payload.provider,
+            base_url=payload.base_url,
+            model=payload.model,
+            api_key_env=payload.api_key_env,
+            timeout_s=payload.timeout_s,
+            max_latency_ms=payload.max_latency_ms,
+            reasoning_effort=payload.reasoning_effort,
+            supports_vision=payload.supports_vision,
+        )
+        health = await asyncio.to_thread(
+            embodied_app.models.configure_cloud, profile, api_key=payload.api_key
+        )
+        return {**health, "planning_mode": embodied_app.planning_mode}
+
+    @app.post("/api/models/cloud/reset-circuit")
+    async def reset_cloud_circuit() -> dict[str, Any]:
+        health = await asyncio.to_thread(embodied_app.models.reset_cloud_circuit)
+        return {**health, "planning_mode": embodied_app.planning_mode}
+
+    @app.post("/api/models/cloud/clear")
+    async def clear_cloud_model() -> dict[str, Any]:
+        health = await asyncio.to_thread(embodied_app.models.clear_cloud)
+        return {**health, "planning_mode": embodied_app.planning_mode}
 
     @app.get("/api/camera/{camera_id}/latest.png")
     def camera(camera_id: str, seq: int | None = None) -> FileResponse:

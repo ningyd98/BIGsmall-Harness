@@ -50,7 +50,9 @@ export type PlanningMode = "llm_first" | "edge_only" | "routes_first" | "routes_
 export interface ModelProfile {
   tier: string;
   provider: string;
+  base_url?: string;
   model: string;
+  api_key_configured?: boolean;
   available?: boolean;
   supports_vision?: boolean;
   probe_latency_ms?: number | null;

@@ -210,27 +210,33 @@ class ProprioStateNode(PerceptionNode):
         cy = round(max(-0.32, min(0.32, table_center[1])), 5)
         anchors["table_center"] = [cx, cy, z]
         if bounds_xy is not None:
-            rx0 = max(bounds_xy[0] + 0.16, 0.18)
-            rx1 = min(bounds_xy[1] - 0.16, 0.60)
-            ry0 = max(bounds_xy[2] + 0.12, -0.32)
-            ry1 = min(bounds_xy[3] - 0.12, 0.32)
+            rx0 = max(bounds_xy[0] + 0.18, 0.20)
+            rx1 = min(bounds_xy[1] - 0.18, 0.52)
+            ry0 = max(bounds_xy[2] + 0.16, -0.24)
+            ry1 = min(bounds_xy[3] - 0.16, 0.24)
             if rx0 <= rx1 and ry0 <= ry1:
-                x_mid = round(cx, 5)
-                y_mid = round(cy, 5)
-                x_lo = round(rx0, 5)
-                x_hi = round(rx1, 5)
-                y_lo = round(ry0, 5)
-                y_hi = round(ry1, 5)
+                max_radius = 0.515
+
+                def _reach_point(px: float, py: float) -> list[float]:
+                    radius = math.hypot(px, py)
+                    if radius > max_radius and radius > 1e-6:
+                        scale = max_radius / radius
+                        px *= scale
+                        py *= scale
+                    return [round(px, 5), round(py, 5), z]
+
+                x_mid = min(cx, rx1)
+                y_mid = cy
                 anchors.update(
                     {
-                        "table_left": [x_lo, y_mid, z],
-                        "table_right": [x_hi, y_mid, z],
-                        "table_upper": [x_mid, y_hi, z],
-                        "table_lower": [x_mid, y_lo, z],
-                        "table_upper_left": [x_lo, y_hi, z],
-                        "table_upper_right": [x_hi, y_hi, z],
-                        "table_lower_left": [x_lo, y_lo, z],
-                        "table_lower_right": [x_hi, y_lo, z],
+                        "table_left": _reach_point(rx0, y_mid),
+                        "table_right": _reach_point(rx1, y_mid),
+                        "table_upper": _reach_point(min(x_mid, 0.42), ry1),
+                        "table_lower": _reach_point(min(x_mid, 0.42), ry0),
+                        "table_upper_left": _reach_point(rx0, ry1),
+                        "table_upper_right": _reach_point(rx1, ry1),
+                        "table_lower_left": _reach_point(rx0, ry0),
+                        "table_lower_right": _reach_point(rx1, ry0),
                     }
                 )
         return anchors

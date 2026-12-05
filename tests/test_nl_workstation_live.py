@@ -38,7 +38,7 @@ def test_local_ollama_plans_three_free_chinese_workstation_requests(tmp_path: Pa
         )
         for command in (_PICK, _HOME, _SCAN)
     )
-    (profile,) = spec.models
+    (profile,) = [m for m in spec.models if m.tier == "edge"]
     assert profile.provider == "ollama" and profile.tier == "edge"
     installed = {item["name"] for item in available.json()["models"]}
     assert profile.model in installed, f"本机 Ollama 缺少演示使用的模型 {profile.model}"
