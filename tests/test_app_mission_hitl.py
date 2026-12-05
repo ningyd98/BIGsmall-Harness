@@ -115,3 +115,49 @@ def test_scaffold_runs_without_optional_camera_or_model_dependencies(tmp_path: P
     for required in ("app.yaml", "skills.py", "README.md", "tests/test_app.py"):
         assert (project / required).is_file()
     assert main(["app", "run", "--app", str(project / "app.yaml"), "保持姿态"]) == 0
+
+
+def test_profile_can_replace_driver_without_retaining_previous_backend_options(
+    tmp_path: Path,
+) -> None:
+    from bigsmall_harness.app import AppSpec
+
+    app = tmp_path / "app.yaml"
+    app.write_text(
+        "driver:\n  name: fake_arm\n  task_id: fake_pick_place\n  kwargs: {render_camera: true}\n"
+    )
+    profile = tmp_path / "libero.yaml"
+    profile.write_text("driver:\n  name: libero\n  kwargs: {suite: libero_spatial}\n")
+    spec = AppSpec.from_yaml(app, profile=profile)
+    assert spec.driver.name == "libero"
+    assert spec.driver.task_id is None
+    assert spec.driver.kwargs == {"suite": "libero_spatial"}
+
+
+def test_approval_can_advance_an_explicit_simulation_hold_before_dispatch(tmp_path: Path) -> None:
+    from bigsmall_harness.app import AppSpec, EmbodiedApp, HitlDecision
+
+    app = EmbodiedApp(
+        AppSpec.model_validate(
+            {
+                "session_root": tmp_path,
+                "hitl": {"require_all_actions": True, "timeout_s": 2},
+                "middleware": {"approval_simulation_hold_s": 0.05},
+            }
+        )
+    )
+    app.start()
+    try:
+        mission = app.submit_mission("保持姿态")
+        pending = _wait_for_hitl(app)
+        assert app.sensors.latest().sim_time_s == 0
+        app.hitl.resolve(pending.request_id, HitlDecision(decision="approve"))
+        assert app.missions.wait(mission.mission_id, 3).status == "SUCCEEDED"
+        assert app.sensors.latest().sim_time_s == 0.15
+        events = [json.loads(line) for line in app.events.events_path.read_text().splitlines()]
+        actions = [
+            event["payload"]["action"] for event in events if event["type"] == "action_dispatch"
+        ]
+        assert [action["hold_duration_s"] for action in actions] == [0.05, 0.1]
+    finally:
+        app.stop()

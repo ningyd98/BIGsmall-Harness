@@ -222,6 +222,16 @@ class ActionController:
                         "action_id": action.action_id,
                     }
                 )
+            wait_s = self.spec.middleware.approval_simulation_hold_s
+            if (
+                wait_s > 0
+                and self.spec.stage == "simulation"
+                and source.clock_domain == "SIM_TIME_V1"
+            ):
+                current = self.sensors.latest() or source
+                hold = _SimulationWait(self, control, current).hold(current.episode_id, wait_s)
+                if not hold.accepted:
+                    return hold
 
         obs, world = self.observe(mission_id)
         if control is not None:
@@ -399,7 +409,7 @@ class ActionController:
             raise RuntimeError("尚未收到驱动观测")
         self.record_model_usage(tier=tier, tokens=tokens, sim_time_s=source.sim_time_s)
         wait, _ = self.clock.advance_for_remote_call(
-            _ModelWait(self, control, source),
+            _SimulationWait(self, control, source),
             episode_id=source.episode_id,
             sent_bytes=sent_bytes,
             received_bytes=received_bytes,
@@ -432,7 +442,7 @@ class ActionController:
                 self._edge_calls += 1
 
 
-class _ModelWait:
+class _SimulationWait:
     def __init__(
         self, controller: ActionController, control: MissionControl, source: ObservationPayload
     ) -> None:

@@ -114,6 +114,18 @@ class StagePromotionValidator:
 NAMED_SAFETY_PROFILES: dict[str, SafetyLimits] = {
     "default": SafetyLimits(),
     "strict_planning_only": SafetyLimits(policy_version="1.0.0-moveit-dry-run"),
+    "tabletop_fake": SafetyLimits(
+        policy_version="1.0.0-tabletop-fake",
+        workspace=WorkspaceBounds(
+            workspace_id="fake-arm-tabletop",
+            x_min=0.1,
+            x_max=0.8,
+            y_min=-0.5,
+            y_max=0.5,
+            z_min=0.0,
+            z_max=0.8,
+        ),
+    ),
     "libero": SafetyLimits(
         policy_version="1.0.0-libero",
         max_tcp_velocity=1.0,

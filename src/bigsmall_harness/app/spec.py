@@ -43,6 +43,7 @@ class MiddlewareSpec(ConfigModel):
     max_cloud_calls: int = Field(default=20, ge=0)
     max_tokens: int = Field(default=500_000, ge=1)
     max_local_retries: int = Field(default=2, ge=0, le=10)
+    approval_simulation_hold_s: float = Field(default=0, ge=0, allow_inf_nan=False)
 
 
 class HitlSpec(ConfigModel):
@@ -91,7 +92,17 @@ class AppSpec(ConfigModel):
         base = path.resolve().parent
         raw = _read_mapping(path)
         if profile is not None:
-            raw = _merge(raw, _read_mapping(profile))
+            overlay = _read_mapping(profile)
+            previous_driver = raw.get("driver", {})
+            next_driver = overlay.get("driver", {})
+            raw = _merge(raw, overlay)
+            if (
+                isinstance(previous_driver, dict)
+                and isinstance(next_driver, dict)
+                and "name" in next_driver
+                and next_driver["name"] != previous_driver.get("name", DriverSpec().name)
+            ):
+                raw["driver"] = next_driver
         for name in ("skill_file", "icl_package_dir", "session_root"):
             if name in raw and raw[name] is not None:
                 raw[name] = base / Path(raw[name])

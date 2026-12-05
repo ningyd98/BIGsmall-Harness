@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import math
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from threading import Lock
 from types import TracebackType
 from typing import Annotated, Any, Self
 
+import numpy as np
+from PIL import Image
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from bigsmall_harness.core.clock import ClockDomain
@@ -22,6 +27,15 @@ from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
 Vec3 = tuple[float, float, float]
 FrameKey = tuple[str, ClockDomain, str, float, str]
 _ZERO_VELOCITY: Vec3 = (0.0, 0.0, 0.0)
+
+# Calibrated orthographic RGB-D sensor used by the opt-in fake workstation.
+SYNTHETIC_TABLETOP_CALIBRATION = "fake-tabletop-orthographic-v1"
+TABLETOP_MARKERS = {
+    "target": (238, 183, 99),
+    "goal": (103, 209, 148),
+    "container_closed": (178, 128, 224),
+    "container_open": (245, 144, 172),
+}
 
 
 def _frame_key(observation: ObservationPayload) -> FrameKey:
@@ -51,6 +65,45 @@ def _finite_coordinates(raw: Any, dimensions: int) -> tuple[float, ...] | None:
     return tuple(float(value) for value in raw)
 
 
+@lru_cache(maxsize=8)
+def _tabletop_marker_positions(frame: CameraFramePayload) -> dict[str, Vec3]:
+    if (
+        frame.rgb_png_base64 is None
+        or frame.depth_float32_base64 is None
+        or frame.intrinsics is None
+        or frame.camera_to_world is None
+        or _finite_coordinates(frame.intrinsics, 4) is None
+        or _finite_coordinates(frame.camera_to_world, 16) is None
+    ):
+        return {}
+    sx, sy, cx, cy = frame.intrinsics
+    if sx <= 0 or sy <= 0:
+        return {}
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(frame.rgb_png_base64, validate=True))) as im:
+            if im.size != (frame.width, frame.height):
+                return {}
+            rgb = np.asarray(im.convert("RGB"))
+        depth = np.frombuffer(
+            base64.b64decode(frame.depth_float32_base64, validate=True), dtype="<f4"
+        ).reshape(frame.height, frame.width)
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return {}
+
+    transform = np.asarray(frame.camera_to_world).reshape(4, 4)
+    valid = np.isfinite(depth) & (depth > 0)
+    positions = {}
+    for name, color in TABLETOP_MARKERS.items():
+        v, u = np.nonzero(np.all(rgb == color, axis=2) & valid)
+        if u.size >= 9:
+            # Orthographic calibration uses pixels/metre and each marker's sensed depth.
+            point = transform @ np.array(
+                [(u.mean() - cx) / sx, (v.mean() - cy) / sy, np.median(depth[v, u]), 1.0]
+            )
+            positions[name] = (float(point[0]), float(point[1]), float(point[2]))
+    return positions
+
+
 class PerceptionNode(ABC):
     @abstractmethod
     def process(self, observation: ObservationPayload, state: WorldState) -> WorldState:
@@ -59,6 +112,7 @@ class PerceptionNode(ABC):
 
 class ProprioStateNode(PerceptionNode):
     def process(self, observation: ObservationPayload, state: WorldState) -> WorldState:
+        tcp = _finite_coordinates(observation.tcp_pose, 6)
         proprio = {
             **state.proprio,
             "tcp_pose": observation.tcp_pose,
@@ -71,9 +125,22 @@ class ProprioStateNode(PerceptionNode):
             "gripper_open": observation.gripper_open,
             "gripper_closed": not observation.gripper_open,
             "estop_engaged": observation.estop_engaged,
+            "estop_clear": not observation.estop_engaged,
+            "workspace_observed": bool(observation.cameras)
+            or ("proprio" in observation.available_sensors and tcp is not None),
+            "hand_empty": observation.active_effects.get("holding_object") is False,
             "target_visible": False,
+            "target_localized": False,
+            "grasp_aligned": False,
+            "goal_localized": False,
+            "container_handle_localized": False,
         }
         entities = dict(state.entities)
+        if observation.calibration_version == SYNTHETIC_TABLETOP_CALIBRATION:
+            self._process_tabletop(observation, state, tcp, entities, predicates, proprio)
+            return state.model_copy(
+                update={"entities": entities, "predicates": predicates, "proprio": proprio}
+            )
         if _vision_valid(observation):
             center = _finite_coordinates(observation.metadata.get("online_target_center_m"), 3)
             xy = _finite_coordinates(observation.metadata.get("estimated_target_xy"), 2)
@@ -91,12 +158,91 @@ class ProprioStateNode(PerceptionNode):
                     source_camera="overhead_rgbd",
                 )
                 predicates["target_visible"] = True
+            if center is not None:
+                predicates["target_localized"] = True
+                predicates["grasp_aligned"] = tcp is not None and math.dist(center, tcp[:3]) <= 0.02
         return state.model_copy(
             update={
                 "entities": entities,
                 "predicates": predicates,
                 "proprio": proprio,
             }
+        )
+
+    @staticmethod
+    def _process_tabletop(
+        observation: ObservationPayload,
+        state: WorldState,
+        tcp: tuple[float, ...] | None,
+        entities: dict[str, EntityState],
+        predicates: dict[str, bool],
+        proprio: dict[str, Any],
+    ) -> None:
+        camera = next(
+            (
+                frame
+                for frame in observation.cameras
+                if frame.camera_id == "overhead_rgbd"
+                and frame.calibration_version == SYNTHETIC_TABLETOP_CALIBRATION
+            ),
+            None,
+        )
+        measured = (
+            _tabletop_marker_positions(camera)
+            if camera is not None and _vision_valid(observation)
+            else {}
+        )
+        target = measured.get("target")
+        goal = measured.get("goal")
+        opened = measured.get("container_open")
+        closed = measured.get("container_closed")
+        # Two mutually exclusive marker states are needed for a reliable lid reading.
+        handle = (opened or closed) if (opened is None) != (closed is None) else None
+        for entity_id, label, position in (
+            ("target", "目标物体", target),
+            ("goal", "目标区", goal),
+            ("container_handle", "容器把手", handle),
+        ):
+            if position is not None:
+                entities[entity_id] = EntityState(
+                    entity_id=entity_id,
+                    label=label,
+                    position_m=position,
+                    position_uncertainty_m=state.geometric_error_bound_m,
+                    confidence=1.0,
+                    observed_at_s=state.timestamp_s,
+                    source_camera="overhead_rgbd",
+                )
+
+        opening = _finite_coordinates([observation.metadata.get("gripper_opening_m")], 1)
+        aperture = opening[0] if opening is not None else -1.0
+        aperture_valid = "gripper_encoder" in observation.available_sensors and 0 <= aperture <= 0.1
+        if aperture_valid:
+            proprio["gripper_opening_m"] = aperture
+        closed_empty = aperture_valid and aperture <= 0.01 and not observation.gripper_open
+        open_empty = aperture_valid and aperture >= 0.07 and observation.gripper_open
+        contact = aperture_valid and 0.01 < aperture < 0.07 and not observation.gripper_open
+        distance = (
+            math.dist(target, tcp[:3]) if target is not None and tcp is not None else math.inf
+        )
+        predicates.update(
+            target_visible=target is not None,
+            target_localized=target is not None,
+            goal_localized=goal is not None,
+            container_handle_localized=handle is not None,
+            grasp_aligned=distance <= 0.02,
+            hand_empty=closed_empty or open_empty,
+            holding_object=contact and distance <= 0.03,
+            target_dropped=closed_empty
+            and target is not None
+            and target[2] <= 0.06
+            and distance <= 0.04,
+            object_at_goal=open_empty
+            and target is not None
+            and goal is not None
+            and math.dist(target, goal) <= 0.04,
+            container_open=handle is not None and opened is not None,
+            container_closed=handle is not None and closed is not None,
         )
 
 

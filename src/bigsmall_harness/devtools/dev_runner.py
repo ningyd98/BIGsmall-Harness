@@ -41,10 +41,15 @@ def run_dev_checks(repo_root: Path | None = None) -> dict[str, Any]:
     root = (repo_root or default_repo_root()).resolve()
     py = sys.executable
     steps: list[dict[str, Any]] = []
+    sample = "apps/tabletop_arm_workstation/skills.py"
+    sample_sources = [sample] if (root / sample).is_file() else []
     for label, cmd in (
-        ("ruff_format_check", [py, "-m", "ruff", "format", "--check", "src", "tests"]),
-        ("ruff_lint", [py, "-m", "ruff", "check", "src", "tests"]),
-        ("mypy", [py, "-m", "mypy", "src/bigsmall_harness"]),
+        (
+            "ruff_format_check",
+            [py, "-m", "ruff", "format", "--check", "src", "tests", *sample_sources],
+        ),
+        ("ruff_lint", [py, "-m", "ruff", "check", "src", "tests", *sample_sources]),
+        ("mypy", [py, "-m", "mypy", "src/bigsmall_harness", *sample_sources]),
     ):
         res = _exec(cmd, cwd=root)
         steps.append(

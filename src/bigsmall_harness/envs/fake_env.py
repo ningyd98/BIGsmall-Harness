@@ -7,11 +7,14 @@ import hashlib
 import io
 import math
 from datetime import timedelta
+from functools import lru_cache
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from bigsmall_harness.core.clock import SIM_EPOCH_UTC
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
+from bigsmall_harness.perception.pipeline import SYNTHETIC_TABLETOP_CALIBRATION, TABLETOP_MARKERS
 from bigsmall_harness.schemas import (
     ActionPayload,
     BenchmarkManifestV1,
@@ -32,10 +35,20 @@ class FakeManipulationAdapter(EnvAdapter):
         target_drift_m_s: float = 0.0,
         slip_on_first_grasp: bool = False,
         render_camera: bool = False,
+        tabletop_workstation: bool = False,
+        shift_once_before_grasp_m: float = 0.0,
     ) -> None:
+        if not math.isfinite(shift_once_before_grasp_m) or abs(shift_once_before_grasp_m) > 0.25:
+            raise ValueError("shift_once_before_grasp_m must be finite and within ±0.25 m")
+        if shift_once_before_grasp_m and not tabletop_workstation:
+            raise ValueError("shift_once_before_grasp_m requires tabletop_workstation")
         self._drift = target_drift_m_s
         self._slip_on_first_grasp = slip_on_first_grasp
         self._render_camera = render_camera
+        self._tabletop = tabletop_workstation
+        self._shift_m = shift_once_before_grasp_m
+        self._shift_armed = False
+        self._shifted_once = False
         self._episode_id = "uninitialized"
         self._task_id = "fake_pick_place"
         self._seed = 0
@@ -45,6 +58,9 @@ class FakeManipulationAdapter(EnvAdapter):
         self._tcp: tuple[float, float, float] = (0.35, 0.0, 0.35)
         self._target: list[float] = [0.40, 0.0, 0.04]
         self._goal: tuple[float, float, float] = (0.40, 0.12, 0.04)
+        self._container_handle: tuple[float, float, float] = (0.50, -0.17, 0.10)
+        self._container_open = False
+        self._finger_opening_m = 0.08
         self._gripper_open = True
         self._holding = False
         self._slipped_once = False
@@ -94,6 +110,10 @@ class FakeManipulationAdapter(EnvAdapter):
         self._holding = False
         self._slipped_once = False
         self._safety_violation = False
+        self._container_open = False
+        self._finger_opening_m = 0.08
+        self._shift_armed = False
+        self._shifted_once = False
         self._active_effects = {
             "scene_ready": True,
             "holding_object": False,
@@ -106,7 +126,26 @@ class FakeManipulationAdapter(EnvAdapter):
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def observe(self) -> ObservationPayload:
-        observation = ObservationPayload(
+        if self._tabletop:
+            return self._observe_tabletop()
+        observation = self._observation(
+            context_hash=self._context_hash(), calibration_version="fake-cal-v1"
+        ).model_copy(
+            update={
+                "active_effects": dict(self._active_effects),
+                "metadata": {
+                    "estimated_target_xy": [round(self._target[0], 4), round(self._target[1], 4)]
+                },
+            }
+        )
+        if self._render_camera:
+            observation = observation.model_copy(
+                update={"cameras": (self._render_overhead(observation),)}
+            )
+        return observation
+
+    def _observation(self, *, context_hash: str, calibration_version: str) -> ObservationPayload:
+        return ObservationPayload(
             observation_id=f"{self._episode_id}-obs-{self._step_index:04d}",
             episode_id=self._episode_id,
             step_index=self._step_index,
@@ -114,24 +153,97 @@ class FakeManipulationAdapter(EnvAdapter):
             wall_time_s=round(self._wall_time_s, 6),
             clock_domain="SIM_TIME_V1",
             captured_at=SIM_EPOCH_UTC + timedelta(seconds=self._sim_time_s),
-            context_hash=self._context_hash(),
-            calibration_version="fake-cal-v1",
+            context_hash=context_hash,
+            calibration_version=calibration_version,
             available_sensors=("overhead_rgbd", "proprio"),
             tcp_pose=(self._tcp[0], self._tcp[1], self._tcp[2], 0.0, 0.0, 0.0),
             gripper_open=self._gripper_open,
             estop_engaged=self._safety_violation,
-            active_effects=dict(self._active_effects),
-            metadata={
-                "estimated_target_xy": [round(self._target[0], 4), round(self._target[1], 4)]
-            },
         )
+
+    def _observe_tabletop(self) -> ObservationPayload:
+        frame = None
         if self._render_camera:
-            observation = observation.model_copy(
-                update={
-                    "cameras": (self._render_overhead(observation),),
-                }
+            frame = self._render_tabletop(
+                (self._target[0], self._target[1], self._target[2]),
+                self._goal,
+                self._container_handle,
+                self._container_open,
+                self._tcp,
             )
-        return observation
+        digest = hashlib.sha256(f"{self._episode_id}:{self._tcp}:{self._finger_opening_m}".encode())
+        if frame is not None:
+            assert frame.rgb_png_base64 is not None and frame.depth_float32_base64 is not None
+            digest.update(frame.rgb_png_base64.encode())
+            digest.update(frame.depth_float32_base64.encode())
+        return self._observation(
+            context_hash=digest.hexdigest()[:16], calibration_version=SYNTHETIC_TABLETOP_CALIBRATION
+        ).model_copy(
+            update={
+                "available_sensors": (("overhead_rgbd",) if frame is not None else ())
+                + ("proprio", "gripper_encoder"),
+                "cameras": (frame,) if frame is not None else (),
+                "metadata": {"gripper_opening_m": self._finger_opening_m},
+            }
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def _render_tabletop(
+        target: tuple[float, float, float],
+        goal: tuple[float, float, float],
+        handle: tuple[float, float, float],
+        container_open: bool,
+        tcp: tuple[float, float, float],
+    ) -> CameraFramePayload:
+        width, height = 352, 432
+        sx, sy, cx, cy = 400.0, 400.0, -4.0, 216.0
+        camera_height = 1.0
+        image = Image.new("RGB", (width, height), "#23303d")
+        draw = ImageDraw.Draw(image)
+
+        def project(position: tuple[float, float, float]) -> tuple[int, int]:
+            return round(sx * position[0] + cx), round(cy - sy * position[1])
+
+        for x in range(16, width, 40):
+            draw.line((x, 0, x, height), fill="#354454")
+        for y in range(16, height, 40):
+            draw.line((0, y, width, y), fill="#354454")
+        x, y = project(tcp)
+        draw.ellipse((x - 11, y - 11, x + 11, y + 11), outline="#73d9df", width=2)
+
+        markers = (
+            ("goal", goal, 9, True),
+            ("container_open" if container_open else "container_closed", handle, 4, False),
+            ("target", target, 4, False),
+        )
+        for name, position, radius, hollow in markers:
+            x, y = project(position)
+            color = TABLETOP_MARKERS[name]
+            draw.rectangle(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill=None if hollow else color,
+                outline=color,
+                width=2,
+            )
+
+        rgb = np.asarray(image)
+        depth = np.full((height, width), camera_height, dtype="<f4")
+        for name, position, _, _ in markers:
+            visible = np.all(rgb == TABLETOP_MARKERS[name], axis=2)
+            depth[visible] = round(camera_height - position[2], 3)
+        encoded = io.BytesIO()
+        image.save(encoded, format="PNG")
+        return CameraFramePayload(
+            camera_id="overhead_rgbd",
+            width=width,
+            height=height,
+            rgb_png_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+            depth_float32_base64=base64.b64encode(depth.tobytes()).decode("ascii"),
+            intrinsics=(sx, sy, cx, cy),
+            camera_to_world=(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, camera_height, 0, 0, 0, 1),
+            calibration_version=SYNTHETIC_TABLETOP_CALIBRATION,
+        )
 
     @staticmethod
     def _render_overhead(observation: ObservationPayload) -> CameraFramePayload:
@@ -176,6 +288,10 @@ class FakeManipulationAdapter(EnvAdapter):
 
     def hold(self, duration_s: float) -> StepFeedback:
         physics_steps = self._advance_world(duration_s)
+        if self._shift_armed and duration_s > 0:
+            self._target[1] += self._shift_m
+            self._shift_armed = False
+            self._shifted_once = True
         self._step_index += 1
         return StepFeedback(
             accepted=True,
@@ -237,36 +353,49 @@ class FakeManipulationAdapter(EnvAdapter):
 
         if skill == "GRASP":
             self._gripper_open = False
-            dist = math.hypot(self._tcp[0] - self._target[0], self._tcp[1] - self._target[1])
+            dist = (
+                math.dist(self._tcp, self._target)
+                if self._tabletop
+                else math.hypot(self._tcp[0] - self._target[0], self._tcp[1] - self._target[1])
+            )
             if dist <= 0.03:
                 if self._slip_on_first_grasp and not self._slipped_once:
                     self._slipped_once = True
                     self._holding = False
                 else:
                     self._holding = True
+            self._finger_opening_m = 0.035 if self._holding else 0.004
             self._active_effects["holding_object"] = self._holding
         elif skill == "RELEASE" or skill == "PLACE":
             self._gripper_open = True
+            self._finger_opening_m = 0.08
             if self._holding:
                 self._target = [self._tcp[0], self._tcp[1], 0.04]
             self._holding = False
             self._active_effects["holding_object"] = False
             goal_dist = math.hypot(self._target[0] - self._goal[0], self._target[1] - self._goal[1])
             self._active_effects["object_at_goal"] = goal_dist <= 0.04
+        elif self._tabletop and skill == "OPEN_CONTAINER":
+            if not self._holding and math.dist(self._container_handle, self._tcp) <= 0.02:
+                self._container_open = True
 
-        for eff in action.effects:
-            if eff not in {"holding_object", "object_at_goal"}:
-                self._active_effects[eff] = True
+        if skill == "APPROACH" and self._shift_m and not self._shifted_once:
+            self._shift_armed = True
+        if not self._tabletop:
+            for eff in action.effects:
+                if eff not in {"holding_object", "object_at_goal"}:
+                    self._active_effects[eff] = True
 
-        done = bool(self._active_effects.get("object_at_goal", False))
+        observation = self.observe()
         return StepFeedback(
             accepted=True,
-            done=done,
+            # The workstation executor verifies completion from world-state evidence.
+            done=not self._tabletop and bool(observation.active_effects.get("object_at_goal")),
             message=f"executed {skill}",
             physics_steps=physics_steps,
             sim_time_s=round(self._sim_time_s, 6),
             safety_violation=self._safety_violation,
-            observation=self.observe(),
+            observation=observation,
         )
 
     def evaluate_offline(self) -> OfflineEvaluation:

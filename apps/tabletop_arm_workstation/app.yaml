@@ -1,0 +1,59 @@
+name: 桌面机械臂智能工作站
+description: 使用中文任务指令演示桌面感知、人工审批、抓取搬运和局部恢复
+version: 1.0.0
+stage: simulation
+driver:
+  name: fake_arm
+  transport: inprocess
+  seed: 2
+  kwargs:
+    tabletop_workstation: true
+perception:
+  sensor_requirements: [overhead_rgbd]
+skills:
+  - scan_workspace
+  - locate_object
+  - approach_grasp
+  - grasp
+  - transport_and_place
+  - open_container
+  - recover_dropped_object
+skill_file: skills.py
+mission_routes:
+  - keywords: [把目标物体搬到目标区, 搬运目标物体, 抓取搬运]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace
+      - step_id: locate
+        skill_name: locate_object
+        depends_on: [scan]
+      - step_id: approach
+        skill_name: approach_grasp
+        depends_on: [locate]
+      - step_id: grasp
+        skill_name: grasp
+        depends_on: [approach]
+      - step_id: place
+        skill_name: transport_and_place
+        depends_on: [grasp]
+  - keywords: [打开容器]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace
+      - step_id: open
+        skill_name: open_container
+        depends_on: [scan]
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace
+middleware:
+  gate_mode: full
+  collaboration_mode: ETEAC
+  max_local_retries: 2
+safety_profile: tabletop_fake
+hitl:
+  require_all_actions: false
+  timeout_s: 120
+icl_package_dir: icl_package
+session_root: ../../sessions/tabletop_arm_workstation

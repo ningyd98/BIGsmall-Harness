@@ -1,0 +1,19 @@
+# Isaac Sim 6.0 的隔离验证入口。16 GB 主机上请先释放 Ollama 和本地视觉模型占用。
+# 现有适配器在启动独立仿真前检查 NVIDIA GPU 和当前显存使用量。
+stage: simulation
+driver:
+  name: isaac_franka
+  transport: subprocess
+  task_id: isaac_franka_smoke
+  seed: 0
+  kwargs:
+    vram_guard_mib: 4500
+perception:
+  sensor_requirements: [proprio]
+safety_profile: default
+skills: [scan_workspace]
+mission_routes:
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace

@@ -1,0 +1,21 @@
+# 使用 .envs/libero 的 Python 3.11。资产及 BDDL 路径由 ~/.libero/config.yaml 解析。
+# benchmarks/libero/setup_libero_env.sh 初始化该文件和 .envs/libero-assets 资产链接。
+stage: simulation
+driver:
+  name: libero
+  transport: subprocess
+  task_id: "libero_spatial:0"
+  seed: 2
+  kwargs:
+    suite: libero_spatial
+    camera_size: 256
+    perturbation_mode: object_shift
+safety_profile: libero
+perception:
+  sensor_requirements: [agentview_rgb, eye_in_hand_rgb]
+skills: [scan_workspace]
+mission_routes:
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace

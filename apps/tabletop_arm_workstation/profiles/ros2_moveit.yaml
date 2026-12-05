@@ -1,0 +1,22 @@
+# ROS 2 Jazzy / MoveIt 2 只请求无碰撞轨迹规划。
+stage: dry_run
+driver:
+  name: ros2_moveit
+  transport: inprocess
+  task_id: moveit_reachable_dry_run
+  seed: 0
+safety_profile: strict_planning_only
+perception:
+  sensor_requirements: [proprio, planning_scene]
+skills: [scan_workspace]
+mission_routes:
+  - keywords: [演练规划]
+    steps:
+      - step_id: plan
+        skill_name: scan_workspace
+        inputs:
+          planning_target_m: [0.42, 0.0, 0.45]
+  - keywords: [扫描工作台, 观察工作台]
+    steps:
+      - step_id: scan
+        skill_name: scan_workspace

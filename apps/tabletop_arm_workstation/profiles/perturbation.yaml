@@ -1,0 +1,11 @@
+# 在同一回合内复现抓取前的物体平移，以及首次实际夹取打滑。
+driver:
+  name: fake_arm
+  transport: inprocess
+  seed: 2
+  kwargs:
+    tabletop_workstation: true
+    shift_once_before_grasp_m: 0.012
+    slip_on_first_grasp: true
+middleware:
+  approval_simulation_hold_s: 0.05

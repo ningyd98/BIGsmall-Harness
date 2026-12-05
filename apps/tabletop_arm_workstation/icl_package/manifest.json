@@ -1,0 +1,24 @@
+{
+  "exports": {
+    "helpers": [],
+    "initial_context": [],
+    "memory": [
+      {
+        "path": "tabletop-operation.md",
+        "title": "桌面操作经验"
+      },
+      {
+        "path": "recovery.md",
+        "title": "抓取故障恢复"
+      }
+    ],
+    "skills": []
+  },
+  "files": {
+    "recovery.md": "21155c7d6a9a0608429ac5e2dbf5c69f07c1db9a022a2a148e9da350ed4b7538",
+    "tabletop-operation.md": "234bf837b00afb0f15714c22c6e6a21eb11040c2c09e37bf0cfee3690ab2d266"
+  },
+  "metadata": {},
+  "package_id": "tabletop-workstation-v1",
+  "schema_version": 1
+}

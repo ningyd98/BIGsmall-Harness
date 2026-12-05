@@ -33,6 +33,7 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/policies",
     "src/bigsmall_harness/models",
     "src/bigsmall_harness/studio",
+    "apps/tabletop_arm_workstation/skills.py",
 )
 
 

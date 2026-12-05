@@ -140,6 +140,18 @@ const predicateLabels: Record<string, string> = {
   gripper_holding_contact: "夹爪检测到持物接触",
   estop_engaged: "急停已触发",
   target_visible: "目标可见",
+  estop_clear: "未触发急停",
+  workspace_observed: "已观测工作台",
+  target_localized: "已定位目标",
+  goal_localized: "已定位目标区",
+  grasp_aligned: "抓取已对准",
+  hand_empty: "夹爪空闲",
+  target_dropped: "检测到目标掉落",
+  container_handle_localized: "已定位容器把手",
+  container_closed: "容器已关闭",
+  container_open: "容器已打开",
+  moveit_plan_validated: "MoveIt 规划已校验",
+  sent_to_hardware: "已下发真机",
 };
 
 function WorldPanel({ world }: { world?: StudioState["world_state"] }) {
