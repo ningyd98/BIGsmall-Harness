@@ -23,6 +23,7 @@ FORBIDDEN_GT_NAMES: frozenset[str] = frozenset(
 DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/core/evidence.py",
     "src/bigsmall_harness/core/recovery.py",
+    "src/bigsmall_harness/core/sim_faults.py",
     "src/bigsmall_harness/runtime",
     "src/bigsmall_harness/middleware",
     "src/bigsmall_harness/tools/toolkit.py",

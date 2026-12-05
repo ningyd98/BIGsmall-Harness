@@ -355,6 +355,10 @@ class PerceptionPipeline:
         self._last_frame: _FrameMotion | None = None
         self._lock = Lock()
 
+    def reset_history(self) -> None:
+        with self._lock:
+            self._last_frame = None
+
     def process(self, observation: ObservationPayload) -> WorldState:
         key = _frame_key(observation)
         state = WorldState(

@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import hashlib
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -26,6 +29,7 @@ from bigsmall_harness.middleware import (
     SafetyShieldMiddleware,
     WorldClockMiddleware,
 )
+from bigsmall_harness.middleware.base import MiddlewareDecision
 from bigsmall_harness.models import ModelUnavailableError
 from bigsmall_harness.perception import PerceptionPipeline, SensorBus, WorldState
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload, StepFeedback
@@ -52,7 +56,11 @@ class ActionController:
         self._hardware_unlock = hardware_unlock
         self._world_state: WorldState | None = None
         self._state_lock = RLock()
+        self._operation_lock = RLock()
         self._frames: tuple[str, str] | None = None
+        self._frame_seq = events.sequence
+        self._cameras: list[dict[str, Any]] = []
+        self._camera_history: deque[tuple[int, dict[str, str]]] = deque(maxlen=120)
         self._samples: deque[dict[str, Any]] = deque(maxlen=120)
         self._g4: dict[str, Any] = {
             "committed_steps": [],
@@ -109,6 +117,52 @@ class ActionController:
         with self._state_lock:
             return self._world_state
 
+    @contextmanager
+    def simulator_operation(self) -> Iterator[None]:
+        """将仿真更改与动作的最终观测、门控和下发串行化。"""
+        with self._operation_lock:
+            yield
+
+    def observation_snapshot(self) -> tuple[WorldState | None, list[dict[str, Any]], int]:
+        with self._state_lock:
+            return self._world_state, [dict(camera) for camera in self._cameras], self._frame_seq
+
+    def camera_frame(self, camera_id: str, seq: int | None) -> Path | None:
+        with self._state_lock:
+            if seq is None:
+                relative = next(
+                    (cam["frame_path"] for cam in self._cameras if cam["camera_id"] == camera_id),
+                    None,
+                )
+            else:
+                relative = next(
+                    (
+                        frames.get(camera_id)
+                        for version, frames in self._camera_history
+                        if version == seq
+                    ),
+                    None,
+                )
+            return self.events.session_dir / relative if relative is not None else None
+
+    def reset_scene_observation(self, obs: ObservationPayload, seed: int) -> int:
+        config = self.spec.middleware
+        self.clock.configure_network(
+            rtt_ms=config.network_rtt_ms,
+            loss_rate=config.network_loss_rate,
+            pause=config.pause_world_during_thinking,
+            reset_seed=seed,
+        )
+        self._perception.reset_history()
+        self.reset_recovery()
+        with self._state_lock:
+            self._frames = None
+            self._network_rtt_ms = 0.0
+            self._network_lost = 0
+            self._samples.clear()
+            self.record_observation(obs, None, phase="scene_reset")
+            return self._frame_seq
+
     def record_g4(self, payload: dict[str, Any]) -> None:
         with self._state_lock:
             for name, value in payload.items():
@@ -136,26 +190,59 @@ class ActionController:
                 "safety_blocks": self.shield.blocks,
             }
 
-    def observe(self, mission_id: str | None = None) -> tuple[ObservationPayload, WorldState]:
-        observation = self.driver.read_observation()
-        return observation, self.record_observation(observation, mission_id)
+    def observe(
+        self, mission_id: str | None = None, *, phase: str = "observed"
+    ) -> tuple[ObservationPayload, WorldState]:
+        with self._operation_lock:
+            observation = self.driver.read_observation()
+            return observation, self.record_observation(observation, mission_id, phase=phase)
 
-    def record_observation(self, obs: ObservationPayload, mission_id: str | None) -> WorldState:
-        world = self._perception.process(obs)
+    def record_observation(
+        self, obs: ObservationPayload, mission_id: str | None, *, phase: str = "observed"
+    ) -> WorldState:
         with self._state_lock:
+            world = self._perception.process(obs)
             self.sensors.publish(obs)
             self._world_state = world
             key = (obs.observation_id, obs.context_hash)
-            if key != self._frames:
+            available = {
+                frame.camera_id for frame in obs.cameras if frame.rgb_png_base64 is not None
+            }
+            changed = (
+                key != self._frames
+                or phase == "sensor_changed"
+                or available != {camera["camera_id"] for camera in self._cameras}
+            )
+            publish_frames = False
+            if changed or phase != "observed":
+                cameras = self._save_frames(obs) if changed else self._cameras
+                if cameras or self._cameras:
+                    publish_frames = True
+                    self._frame_seq += 1
+                    self._camera_history.append(
+                        (self._frame_seq, {cam["camera_id"]: cam["frame_path"] for cam in cameras})
+                    )
+                self._cameras = [{**camera, "frame_seq": self._frame_seq} for camera in cameras]
+            if changed:
                 self._frames = key
-                cameras = self._save_frames(obs)
                 self.events.publish(
                     "observation",
                     {
                         "observation_id": obs.observation_id,
                         "sim_time_s": obs.sim_time_s,
                         "world_state": world.model_dump(mode="json"),
-                        "cameras": cameras,
+                        "cameras": self._cameras,
+                    },
+                    mission_id=mission_id,
+                )
+            if publish_frames:
+                self.events.publish(
+                    "camera_frame_updated",
+                    {
+                        "frame_seq": self._frame_seq,
+                        "observation_id": obs.observation_id,
+                        "cameras": self._cameras,
+                        "phase": phase,
                     },
                     mission_id=mission_id,
                 )
@@ -181,6 +268,7 @@ class ActionController:
                     "frame_path": relative,
                     "width": camera.width,
                     "height": camera.height,
+                    "observation_id": obs.observation_id,
                 }
             )
         return cameras
@@ -235,9 +323,25 @@ class ActionController:
                 if not hold.accepted:
                     return hold
 
-        obs, world = self.observe(mission_id)
-        if control is not None:
-            control.checkpoint()
+        while True:
+            if control is not None:
+                control.checkpoint()
+            with self._operation_lock:
+                result = self._dispatch_checked(action, source, control, mission_id, skill_step_id)
+            if result is not None:
+                return result
+
+    def _dispatch_checked(
+        self,
+        action: ActionPayload,
+        source: ObservationPayload,
+        control: MissionControl | None,
+        mission_id: str | None,
+        skill_step_id: str | None,
+    ) -> StepFeedback | None:
+        obs, world = self.observe(mission_id, phase="before_action")
+        if control is not None and not control.checkpoint(wait=False):
+            return None
         trusted_action = action.model_copy(
             update={
                 "source_observation_id": source.observation_id,
@@ -258,34 +362,26 @@ class ActionController:
         )
         command, decisions, verdict = self._chain.run_before_action(context)
         for recorded in decisions:
-            if (
-                recorded.middleware == self.gate.name
-                and "bound_at_completion_m" in recorded.metadata
-            ):
-                sample = {
-                    "timestamp_s": world.timestamp_s,
-                    "bound_m": recorded.metadata["bound_at_completion_m"],
-                    "allowed_m": command.allowed_error_m,
-                    "accepted": recorded.outcome == "ALLOW",
-                    "reasons": list(recorded.reasons),
-                }
-                with self._state_lock:
-                    self._samples.append(sample)
-                self.events.publish("g3_sample", sample, mission_id=mission_id)
+            self._record_g3_sample(recorded, world, command, mission_id, skill_step_id)
         if verdict.outcome != "ALLOW":
             code = verdict.reasons[0] if verdict.reasons else verdict.outcome
             event = "safety_blocked" if verdict.middleware == self.shield.name else "action_blocked"
             self.events.publish(
                 event,
-                {"code": code, "reasons": list(verdict.reasons), "middleware": verdict.middleware},
+                {
+                    "code": code,
+                    "reasons": list(verdict.reasons),
+                    "middleware": verdict.middleware,
+                    "step_id": skill_step_id,
+                },
                 mission_id=mission_id,
             )
             return self._blocked(
                 obs, code, "动作被中间件拦截", recovery=verdict.middleware == self.gate.name
             )
 
-        if control is not None:
-            control.checkpoint()
+        if control is not None and not control.checkpoint(wait=False):
+            return None
         health = self.driver.health()
         if health.estop_active:
             return self._blocked(obs, "ESTOPPED", "急停锁定中")
@@ -322,12 +418,16 @@ class ActionController:
         dispatch_event = {"action": command.model_dump(mode="json"), "sim_time_s": obs.sim_time_s}
         if skill_step_id is not None:
             dispatch_event["skill_step_id"] = skill_step_id
+        if control is not None and not control.checkpoint(wait=False):
+            return None
         self.events.publish("action_dispatch", dispatch_event, mission_id=mission_id)
-        if control is not None:
-            control.checkpoint()
+        if control is not None and not control.checkpoint(wait=False):
+            return None
         feedback = self.driver.send_command(command)
         if feedback.observation is not None:
-            self.record_observation(feedback.observation, mission_id)
+            self.record_observation(feedback.observation, mission_id, phase="after_action")
+        elif feedback.accepted:
+            self.observe(mission_id, phase="after_action")
         after = self._chain.run_after_step(context, feedback)
         result = feedback.model_dump(mode="json", exclude={"observation"})
         result["middleware"] = [
@@ -344,6 +444,7 @@ class ActionController:
         mission_id: str,
         *,
         observed: tuple[ObservationPayload, WorldState] | None = None,
+        skill_step_id: str | None = None,
     ) -> StepFeedback | None:
         obs, world = observed or self.observe(mission_id)
         goal = action.model_copy(
@@ -363,6 +464,7 @@ class ActionController:
         )
         for middleware in (self.clock, self.shield, self.gate):
             verdict = middleware.before_action(context)
+            self._record_g3_sample(verdict, world, goal, mission_id, skill_step_id)
             if verdict.outcome == "ALLOW":
                 continue
             code = verdict.reasons[0] if verdict.reasons else verdict.outcome
@@ -374,6 +476,7 @@ class ActionController:
                     "reasons": list(verdict.reasons),
                     "middleware": verdict.middleware,
                     "policy_goal": True,
+                    "step_id": skill_step_id,
                 },
                 mission_id=mission_id,
             )
@@ -381,6 +484,61 @@ class ActionController:
                 obs, code, "快环子目标未通过动作门禁", recovery=verdict.middleware == self.gate.name
             )
         return None
+
+    def _record_g3_sample(
+        self,
+        decision: MiddlewareDecision,
+        world: WorldState,
+        action: ActionPayload,
+        mission_id: str | None,
+        step_id: str | None,
+    ) -> None:
+        if (
+            decision.middleware != self.gate.name
+            or "bound_at_completion_m" not in decision.metadata
+        ):
+            return
+        sample = {
+            "timestamp_s": world.timestamp_s,
+            "bound_m": decision.metadata["bound_at_completion_m"],
+            "allowed_m": action.allowed_error_m,
+            "accepted": decision.outcome == "ALLOW",
+            "reasons": list(decision.reasons),
+            "step_id": step_id,
+            "observation_id": world.observation_id,
+        }
+        with self._state_lock:
+            self._samples.append(sample)
+        self.events.publish("g3_sample", sample, mission_id=mission_id)
+
+    def refresh_moving_target(
+        self, feedback: StepFeedback, control: MissionControl
+    ) -> StepFeedback:
+        """移动目标拦截后，仿真短暂保持姿态并在下一次恢复前刷新观测。"""
+        source, world = feedback.observation, self.world_state
+        with self._state_lock:
+            retries = self._g4["local_recoveries"]
+        if (
+            self.spec.stage == "simulation"
+            and retries < self.spec.middleware.max_local_retries
+            and feedback.error_code == "completion_bound_exceeds_tolerance"
+            and feedback.details.get("recovery_allowed") is True
+            and source is not None
+            and source.clock_domain == "SIM_TIME_V1"
+            and self.driver.capabilities().is_simulated
+            and world is not None
+            and world.motion_bound_m_s > 0
+            and not world.predicates.get("holding_object", False)
+        ):
+            hold = _SimulationWait(self, control, source).hold(source.episode_id, 0.4)
+            if not hold.accepted or hold.safety_violation:
+                return hold.model_copy(
+                    update={
+                        "accepted": False,
+                        "details": {**hold.details, "recovery_allowed": False},
+                    }
+                )
+        return feedback
 
     @staticmethod
     def _blocked(

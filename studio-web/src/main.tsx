@@ -32,7 +32,7 @@ function currentWorkspace() {
 }
 
 function App() {
-  const { state, status, error, events, refresh } = useStudio();
+  const { state, status, error, events, planEvents, cameraFeed, refresh } = useStudio();
   const [workspace, setWorkspace] = useState(currentWorkspace);
   const pendingCount = state?.pending_hitl.length ?? 0;
   const current = workspaces.find((item) => item.id === workspace) ?? workspaces[0];
@@ -70,8 +70,8 @@ function App() {
           {pendingCount > 0 && workspace !== "safety" && <a className="button warning" href="#safety"><ShieldCheck size={17} />{pendingCount} 条待审批</a>}
         </header>
         <ErrorNotice error={error ? `运行时状态暂时不可用 · ${error}` : undefined} retry={refresh} />
-        {workspace === "tasks" && <Tasks state={state} refresh={refresh} />}
-        {workspace === "middleware" && <Middleware metrics={state?.metrics} />}
+        {workspace === "tasks" && <Tasks state={state} planEvents={planEvents} cameraFeed={cameraFeed} refresh={refresh} />}
+        {workspace === "middleware" && <Middleware state={state} events={events} planEvents={planEvents} refresh={refresh} />}
         {workspace === "safety" && <Safety state={state} refresh={refresh} events={events} />}
         {workspace === "skills" && <Skills state={state} refresh={refresh} />}
         {workspace === "sessions" && <Sessions liveEvents={events} />}
@@ -114,7 +114,7 @@ function Topbar({ state, status, refresh }: { state: StudioState | null; status:
     <header className="topbar">
       <a href="#tasks" className="brand" aria-label="BIGsmall Studio · 任务控制台">
         <span className="brand-mark"><Terminal size={22} strokeWidth={2.4} aria-hidden /></span>
-        <span><strong>BIGsmall<span> Studio</span></strong><small>具身智能控制台</small></span>
+        <span><strong>BIGsmall<span> Studio</span></strong><small>具身智能控制台 v1.1</small></span>
       </a>
       <div className="header-state">
         <div className="header-field application"><span>当前应用</span><strong title={state?.app.name}>{state?.app.name ?? "等待运行时"}</strong></div>

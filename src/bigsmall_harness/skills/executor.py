@@ -176,6 +176,7 @@ class SkillDAGExecutor:
                         error_message="execution stopped after an upstream failure",
                         metadata={"step_id": step_id, "reason": "DAG_STOPPED"},
                     )
+                    self._publish_step_status(dag.nodes[step_id], "BLOCKED", "DAG_STOPPED")
                 else:
                     self._run_with_recovery(dag, step_id, results)
                     stopped = results[step_id].status != "SUCCEEDED"
@@ -235,6 +236,7 @@ class SkillDAGExecutor:
                         )
                         return
                     self._commit(node, world)
+                    self._publish_step_status(node, "SUCCEEDED", "VERIFIED_BY_FALLBACK")
                     results[step_id] = replace(
                         results[step_id],
                         status="SUCCEEDED",
@@ -256,6 +258,7 @@ class SkillDAGExecutor:
         node = dag.nodes[step_id]
         registered = dag.skills[step_id]
         emitted: list[ActionPayload] = []
+        self._publish_step_status(node, "RUNNING")
 
         def outcome(
             status: SkillStatus,
@@ -267,6 +270,7 @@ class SkillDAGExecutor:
             safe_stop: bool = False,
             restore_after_drop: bool = False,
         ) -> _Attempt:
+            self._publish_step_status(node, status, reason)
             return _Attempt(
                 SkillExecutionResult(
                     node.skill,
@@ -385,6 +389,18 @@ class SkillDAGExecutor:
         if verified:
             self._commit(node, observed)
         return outcome("SUCCEEDED", "VERIFIED", verified=verified)
+
+    def _publish_step_status(self, node: ActionNode, status: str, reason: str = "") -> None:
+        if self._emit is not None:
+            self._emit(
+                "skill_step_status",
+                {
+                    "step_id": node.step_id,
+                    "skill_name": node.skill,
+                    "status": status,
+                    "reason": reason,
+                },
+            )
 
     def _confirmed_grasp_drop(
         self, action: ActionPayload, source: ObservationPayload, feedback: StepFeedback

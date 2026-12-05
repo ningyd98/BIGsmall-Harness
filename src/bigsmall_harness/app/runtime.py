@@ -6,7 +6,9 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterable
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock, RLock
 from time import monotonic
@@ -29,6 +31,10 @@ from bigsmall_harness.core.safety import (
     SafetyLimits,
     StagePromotionValidator,
     get_safety_limits,
+)
+from bigsmall_harness.core.sim_faults import (
+    SimulationFaultUpdate,
+    SimulationReset,
 )
 from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver, EnvAdapterDriver
 from bigsmall_harness.drivers.hardware import BaseHardwareDriver
@@ -56,6 +62,7 @@ from bigsmall_harness.tools import SafeCodeSandbox, Toolkit
 type JogGripper = Literal["open", "close"]
 type PlannerSource = Literal["cloud_llm", "edge_llm", "route_fallback", "direct_skill"]
 _PLANNING_MODES = frozenset({"llm_first", "edge_only", "routes_first", "routes_only"})
+_SIMULATION_ONLY = "故障注入仅允许在 simulation 阶段使用"
 
 
 @dataclass(frozen=True)
@@ -155,6 +162,9 @@ class EmbodiedApp:
         self._planning_lock = Lock()
         self._planning_mode = spec.planning_mode
         self._motion: ActionController | None = None
+        self._simulation_seed = config.seed
+        self._fault_history: list[dict[str, Any]] = []
+        self._fault_sequence = 0
         self._toolkit = Toolkit()
         self._sandbox = SafeCodeSandbox()
         self.icl: dict[str, Any] | None = None
@@ -289,6 +299,89 @@ class EmbodiedApp:
         self.start()
         mission = self.submit_mission(instruction)
         return self.missions.wait(mission.mission_id, timeout_s)
+
+    def require_simulation(self, operation: str) -> None:
+        if (
+            self.spec.stage == "simulation"
+            and self.driver.health().stage == "simulation"
+            and self.driver.capabilities().is_simulated
+        ):
+            return
+        self.events.publish(
+            "sim_operation_blocked", {"operation": operation, "stage": self.spec.stage}
+        )
+        raise PermissionError(_SIMULATION_ONLY)
+
+    def _simulation_faults(self, motion: ActionController) -> dict[str, Any]:
+        return {**motion.clock.network_settings(), "history": deepcopy(self._fault_history)}
+
+    def simulation_faults(self) -> dict[str, Any]:
+        self.require_simulation("read_faults")
+        motion = self.motion
+        with motion.simulator_operation():
+            return self._simulation_faults(motion)
+
+    def apply_simulation_faults(self, payload: object) -> dict[str, Any]:
+        self.require_simulation("apply_faults")
+        update = SimulationFaultUpdate.from_payload(payload)
+        motion = self.motion
+        with motion.simulator_operation():
+            self.require_simulation("apply_faults")
+            if update.fault_type is not None:
+                try:
+                    result = self.driver.query(
+                        "inject_fault",
+                        {"fault_type": update.fault_type, "parameters": update.parameters},
+                    )
+                except KeyError as exc:
+                    raise ValueError("当前仿真驱动不支持此故障") from exc
+                except RuntimeError as exc:
+                    raise RuntimeError("仿真驱动未能注入故障") from exc
+                if result.get("applied") is not True:
+                    raise RuntimeError("仿真驱动未确认故障已注入")
+            motion.clock.configure_network(
+                rtt_ms=update.network_rtt_ms,
+                loss_rate=update.network_loss_rate,
+                pause=update.pause_world_during_thinking,
+            )
+            self._fault_sequence += 1
+            observation = self.sensors.latest()
+            entry = {
+                **motion.clock.network_settings(),
+                "fault_type": update.fault_type,
+                "parameters": update.parameters,
+                "sequence": self._fault_sequence,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "sim_time_s": observation.sim_time_s if observation is not None else None,
+            }
+            self._fault_history.append(entry)
+            self.events.publish("fault_injected", entry)
+            if update.fault_type in {"CAMERA_NOISE", "CLEAR_CAMERA_NOISE"}:
+                motion.observe(phase="sensor_changed")
+            return self._simulation_faults(motion)
+
+    def reset_simulation(self, payload: object) -> dict[str, Any]:
+        self.require_simulation("reset_scene")
+        request = SimulationReset.from_payload(payload)
+        motion = self.motion
+        with (
+            self.missions.manual_operation(operation="重置仿真场景", require_idle_queue=True),
+            motion.simulator_operation(),
+        ):
+            self.require_simulation("reset_scene")
+            seed = self._simulation_seed + 1 if request.seed is None else request.seed
+            try:
+                response = self.driver.query("reset_scene", {"seed": seed})
+            except KeyError as exc:
+                raise ValueError("当前仿真驱动不支持重置场景") from exc
+            except RuntimeError as exc:
+                raise RuntimeError("仿真驱动未能重置场景") from exc
+            observation = ObservationPayload.model_validate(response.get("observation"))
+            self._simulation_seed = seed
+            self._fault_history.clear()
+            result = {"seed": seed, "frame_seq": motion.reset_scene_observation(observation, seed)}
+            self.events.publish("scene_reset", result)
+            return result
 
     def _route(self, instruction: str) -> tuple[SkillStep, ...] | None:
         text = instruction.casefold()
@@ -450,7 +543,7 @@ class EmbodiedApp:
         plan_event["steps"] = list(plan_event["steps"])
         self.events.publish(
             "mission_plan",
-            {**plan_event, "seed": self.spec.driver.seed},
+            {**plan_event, "seed": self._simulation_seed},
             mission_id=record.mission_id,
         )
 
@@ -473,7 +566,7 @@ class EmbodiedApp:
         ) -> StepFeedback:
             selected = action.params.get("fast_policy")
             if action.kind == "skill" and isinstance(selected, str):
-                return self._policies.run(
+                feedback = self._policies.run(
                     selected,
                     action,
                     source,
@@ -483,7 +576,15 @@ class EmbodiedApp:
                     requires_hitl=need_hitl,
                     models=self.models,
                 )
-            return self.motion.dispatch(action, source, control=control, requires_hitl=need_hitl)
+            else:
+                feedback = self.motion.dispatch(
+                    action,
+                    source,
+                    control=control,
+                    requires_hitl=need_hitl,
+                    skill_step_id=action.step_id.rsplit(":", 1)[0],
+                )
+            return self.motion.refresh_moving_target(feedback, control)
 
         def emit(event_type: str, payload: dict[str, Any]) -> None:
             if event_type == "g4_ledger":
@@ -564,8 +665,7 @@ class EmbodiedApp:
             return self.motion.dispatch(action, source)
 
     def state(self) -> dict[str, Any]:
-        obs = self.sensors.latest()
-        world = self.motion.world_state
+        world, cameras, frame_seq = self.motion.observation_snapshot()
         health = self.driver.health()
         return {
             "app": self.spec.model_dump(mode="json"),
@@ -574,17 +674,8 @@ class EmbodiedApp:
             "stage": health.stage,
             "clock_domain": health.clock_domain,
             "world_state": world.model_dump(mode="json") if world is not None else None,
-            "cameras": [
-                {
-                    "camera_id": cam.camera_id,
-                    "width": cam.width,
-                    "height": cam.height,
-                    "observation_id": obs.observation_id,
-                }
-                for cam in obs.cameras
-            ]
-            if obs
-            else [],
+            "cameras": cameras,
+            "frame_seq": frame_seq,
             "missions": [record.model_dump(mode="json") for record in self.missions.records()],
             "pending_hitl": [request.model_dump(mode="json") for request in self.hitl.pending()],
             "planning_mode": self.planning_mode,

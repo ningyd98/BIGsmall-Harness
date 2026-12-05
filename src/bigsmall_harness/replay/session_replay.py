@@ -212,16 +212,28 @@ class _Mission:
     record: MissionRecord
     plan: tuple[SkillStep, ...] | None
     approvals: deque[_Approval]
+    scene_generation: int
+    seed: int
 
 
 def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]:
     records: dict[str, MissionRecord] = {}
-    ordered: dict[str, None] = {}
+    ordered: dict[str, tuple[int, int]] = {}
     plans: dict[str, tuple[SkillStep, ...]] = {}
     approvals: dict[str, _Approval] = {}
     by_mission: dict[str, deque[_Approval]] = defaultdict(deque)
+    scene_generation = 0
     for event in events:
         mission_id = event.mission_id
+        if event.type == "fault_injected":
+            raise ValueError("会话含在线故障或网络设置变更，请使用只读回放查看原始证据")
+        if event.type == "scene_reset":
+            updated_seed = event.payload.get("seed")
+            if mission_id is not None or type(updated_seed) is not int or updated_seed < 0:
+                raise ValueError("会话中的场景重置种子无效")
+            scene_generation += 1
+            seed = updated_seed
+            continue
         if mission_id is None:
             if event.type in {"mission_status", "mission_plan", "hitl_requested", "hitl_resolved"}:
                 raise ValueError("任务事件缺少任务标识")
@@ -237,12 +249,12 @@ def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]
                 raise ValueError("会话中的任务标识或指令不一致")
             records[mission_id] = record
             if record.status == "RUNNING":
-                ordered[mission_id] = None
+                ordered.setdefault(mission_id, (scene_generation, seed))
         elif event.type == "mission_plan":
             if (
                 mission_id not in ordered
                 or mission_id in plans
-                or event.payload.get("seed") != seed
+                or ordered[mission_id] != (scene_generation, event.payload.get("seed"))
             ):
                 raise ValueError("会话中的任务计划或种子不一致")
             plans[mission_id] = _DAG.validate_python(event.payload.get("steps"))
@@ -268,7 +280,10 @@ def _read_missions(events: tuple[StudioEvent, ...], seed: int) -> list[_Mission]
             approval_to_resolve.decision = HitlDecision.model_validate(
                 {key: value for key, value in event.payload.items() if key != "request_id"}
             )
-    return [_Mission(records[key], plans.get(key), by_mission[key]) for key in ordered]
+    return [
+        _Mission(records[key], plans.get(key), by_mission[key], generation, initial_seed)
+        for key, (generation, initial_seed) in ordered.items()
+    ]
 
 
 class _ReplayApp(EmbodiedApp):
@@ -382,11 +397,18 @@ def reproduce_session(
             "disturbances": disturbances,
         }
         app.events.publish("replay_started", origin)
+        simulated = []
+        generation = 0
+        for mission in missions:
+            if mission.scene_generation != generation:
+                app.reset_simulation({"seed": mission.seed})
+                generation = mission.scene_generation
+            simulated.append(_run_mission(app, mission))
         return {
             **origin,
             "session_id": app.events.session_id,
             "session_dir": str(app.events.session_dir),
-            "missions": [_run_mission(app, mission) for mission in missions],
+            "missions": simulated,
         }
     finally:
         app.stop()

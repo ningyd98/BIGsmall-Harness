@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage, get, type StudioEvent, type StudioState } from "./api";
+import { errorMessage, get, type Camera, type StudioEvent, type StudioState, type WorldState } from "./api";
 
 type LiveStatus = "连接中" | "实时连接" | "重新连接中";
+export type CameraFeed = { sequence: number; cameras: Camera[]; world: WorldState | null };
+const planEventTypes = new Set(["mission_plan", "planner_fallback", "skill_step_status", "g4_ledger", "g4_recovery"]);
 
 export function useStudio() {
   const [state, setState] = useState<StudioState | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<LiveStatus>("连接中");
   const [events, setEvents] = useState<StudioEvent[]>([]);
+  const [planEvents, setPlanEvents] = useState<StudioEvent[]>([]);
+  const [cameraFeed, setCameraFeed] = useState<CameraFeed | null>(null);
   const refreshRef = useRef(() => {});
   const refresh = useCallback(() => refreshRef.current(), []);
 
@@ -20,6 +24,8 @@ export function useStudio() {
     let refreshAgain = false;
     let retryMs = 600;
     let eventBuffer: StudioEvent[] = [];
+    let planBuffer: StudioEvent[] = [];
+    let lastWorld: WorldState | null = null;
     let sessionId: string | undefined;
     let lastSequence: number | undefined;
 
@@ -31,6 +37,11 @@ export function useStudio() {
           const batch = eventBuffer;
           eventBuffer = [];
           setEvents((previous) => [...batch.reverse(), ...previous].slice(0, 100));
+        }
+        if (planBuffer.length) {
+          const batch = planBuffer;
+          planBuffer = [];
+          setPlanEvents((previous) => [...batch.reverse(), ...previous].slice(0, 384));
         }
         void load();
       }, 240);
@@ -65,8 +76,8 @@ export function useStudio() {
 
     function connect() {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const cursor = lastSequence === undefined ? "" : `?since=${lastSequence}`;
-      socket = new WebSocket(`${protocol}//${window.location.host}/ws/events${cursor}`);
+      const cursor = lastSequence ?? 0;
+      socket = new WebSocket(`${protocol}//${window.location.host}/ws/events?since=${cursor}`);
       socket.onopen = () => {
         retryMs = 600;
         setStatus("实时连接");
@@ -77,14 +88,37 @@ export function useStudio() {
           const event = JSON.parse(data) as StudioEvent;
           if (typeof event.type !== "string" || typeof event.sequence !== "number") return;
           if (event.session_id !== sessionId) {
+            const sessionChanged = sessionId !== undefined;
             sessionId = event.session_id;
             lastSequence = undefined;
             eventBuffer = [];
+            planBuffer = [];
+            lastWorld = null;
             setEvents([]);
+            setPlanEvents([]);
+            setCameraFeed(null);
+            if (sessionChanged && cursor > 0) {
+              socket?.close();
+              return;
+            }
           }
           if (lastSequence !== undefined && event.sequence <= lastSequence) return;
           lastSequence = event.sequence;
           if (event.type === "studio_connected") return;
+          if (event.type === "observation") {
+            lastWorld = (event.payload.world_state as WorldState | undefined) ?? null;
+          }
+          if (event.type === "camera_frame_updated") {
+            const { frame_seq: sequence, cameras, observation_id } = event.payload;
+            if (typeof sequence === "number" && typeof observation_id === "string" && Array.isArray(cameras)) {
+              const world = lastWorld?.observation_id === observation_id ? lastWorld : null;
+              setCameraFeed({ sequence, cameras: cameras.map((camera: Camera) => ({ ...camera, observation_id, frame_seq: sequence })), world });
+            }
+          }
+          if (event.type === "scene_reset" || (event.mission_id && (planEventTypes.has(event.type) || (event.type === "g3_sample" && event.payload.accepted === false)))) {
+            planBuffer.push(event);
+            if (planBuffer.length > 384) planBuffer.shift();
+          }
           eventBuffer.push(event);
           if (eventBuffer.length > 100) eventBuffer.shift();
           queueRefresh();
@@ -115,13 +149,14 @@ export function useStudio() {
     };
   }, []);
 
-  return { state, error, status, events, refresh };
+  return { state, error, status, events, planEvents, cameraFeed, refresh };
 }
 
 export function useResource<T>(path: string | null) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState<{ path: string; value?: T; error?: string }>();
   const [loading, setLoading] = useState(Boolean(path));
+  const reload = useCallback(() => setVersion((current) => current + 1), []);
 
   useEffect(() => {
     if (!path) return;
@@ -144,7 +179,7 @@ export function useResource<T>(path: string | null) {
     data: result?.path === path ? result.value : undefined,
     error: result?.path === path ? result.error : undefined,
     loading: Boolean(path && (loading || result?.path !== path)),
-    reload: () => setVersion((current) => current + 1),
+    reload,
   };
 }
 

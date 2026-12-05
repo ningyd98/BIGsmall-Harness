@@ -89,7 +89,10 @@ class PolicyRuntime:
         models: ModelGateway,
     ) -> StepFeedback:
         control.checkpoint()
-        blocked = motion.preview_goal(action, source, control.mission_id)
+        skill_step_id = action.step_id.rsplit(":", 1)[0]
+        blocked = motion.preview_goal(
+            action, source, control.mission_id, skill_step_id=skill_step_id
+        )
         if blocked is not None:
             return blocked
         definition = self._definitions[key]
@@ -107,7 +110,6 @@ class PolicyRuntime:
         )
         provenance = {goal: source}
         approved_goal = goal
-        skill_step_id = action.step_id.rsplit(":", 1)[0]
 
         def observe() -> tuple[ObservationPayload, WorldState]:
             control.checkpoint()
@@ -141,7 +143,11 @@ class PolicyRuntime:
                 }
             )
             return motion.preview_goal(
-                target, provenance[selected], control.mission_id, observed=(observation, world)
+                target,
+                provenance[selected],
+                control.mission_id,
+                observed=(observation, world),
+                skill_step_id=skill_step_id,
             )
 
         def replan(request: PolicyRequest, reason: str) -> PolicyGoal | None:

@@ -52,8 +52,8 @@ class MissionControl:
         self.mission_id = mission_id
         self.cancelled = cancelled
 
-    def checkpoint(self) -> None:
-        self._manager.checkpoint(self.mission_id)
+    def checkpoint(self, *, wait: bool = True) -> bool:
+        return self._manager.checkpoint(self.mission_id, wait=wait)
 
     def waiting_hitl(self, waiting: bool) -> None:
         self._manager.mark_waiting_hitl(self.mission_id, waiting)
@@ -227,10 +227,12 @@ class MissionManager:
             self._cv.notify_all()
 
     @contextmanager
-    def manual_operation(self) -> Iterator[None]:
+    def manual_operation(
+        self, *, operation: str = "点动", require_idle_queue: bool = False
+    ) -> Iterator[None]:
         with self._cv:
-            if self._active is not None or self._manual:
-                raise RuntimeError("当前有任务运行，无法点动")
+            if self._active is not None or self._manual or (require_idle_queue and self._queue):
+                raise RuntimeError(f"当前有任务或手动操作，无法{operation}")
             self._manual = True
         try:
             yield
@@ -239,11 +241,13 @@ class MissionManager:
                 self._manual = False
                 self._cv.notify_all()
 
-    def checkpoint(self, mission_id: str) -> None:
+    def checkpoint(self, mission_id: str, *, wait: bool = True) -> bool:
         with self._cv:
-            self._cv.wait_for(lambda: self._records[mission_id].status != "PAUSED")
+            if wait:
+                self._cv.wait_for(lambda: self._records[mission_id].status != "PAUSED")
             if self._cancelled[mission_id].is_set():
                 raise MissionInterrupted(self._records[mission_id].detail)
+            return self._records[mission_id].status != "PAUSED"
 
     def mark_waiting_hitl(self, mission_id: str, waiting: bool) -> None:
         with self._cv:

@@ -1,5 +1,5 @@
-import { CircuitBoard, Clipboard, Database, FileCode2, HardDrive, RefreshCw } from "lucide-react";
-import type { JsonRecord, StudioState } from "./api";
+import { CircuitBoard, Clipboard, Database, FileCode2, HardDrive, RefreshCw, Server } from "lucide-react";
+import type { JsonRecord, ModelStatus, StudioState } from "./api";
 import { useAction, useResource } from "./live";
 import { clockLabels, Empty, ErrorNotice, Feedback, formatNumber, Panel, RecordDetails, StageName } from "./ui";
 
@@ -10,6 +10,7 @@ export function System({ state }: { state: StudioState | null }) {
   return (
     <div className="workspace-grid equal">
       <div className="stack">
+        <ModelsPanel state={state} />
         <Panel title="应用配置" icon={FileCode2}>
           {state ? (
             <div className="panel-body form-stack">
@@ -61,5 +62,35 @@ export function System({ state }: { state: StudioState | null }) {
         </Panel>
       </div>
     </div>
+  );
+}
+
+function ModelsPanel({ state }: { state: StudioState | null }) {
+  const models = useResource<ModelStatus>(state ? "/api/models" : null);
+  const profiles = models.data?.profiles ?? state?.models.profiles ?? [];
+  const cloud = profiles.some(({ tier }) => tier === "cloud");
+  const degraded = state?.models.cloud_degraded ?? models.data?.cloud_degraded;
+  const timeouts = state?.models.consecutive_timeouts ?? models.data?.consecutive_timeouts;
+
+  return (
+    <Panel title="规划模型健康" icon={Server} aside={<button className="icon-button" type="button" aria-label="重新探测模型" onClick={models.reload} disabled={!state || models.loading}><RefreshCw size={15} /></button>}>
+      <ErrorNotice error={models.error} retry={models.reload} />
+      {profiles.length > 0 ? (
+        <>
+          {cloud && <div className="panel-body">
+            <p className="row-between"><span>云端熔断 · 连续超时 {formatNumber(timeouts, 0)} 次</span><span className={`badge ${degraded ? "amber" : "green"}`}>{degraded ? "已降级" : "正常"}</span></p>
+          </div>}
+          <ul className="list">
+            {profiles.map((profile, index) => (
+              <li className="list-row" key={`${profile.tier}:${profile.model}:${index}`}>
+                <div className="row-between"><strong className="mono">{profile.model || "离线配置"}</strong><span className={`badge ${profile.available === undefined ? "muted" : profile.available ? "green" : "red"}`}>{profile.available === undefined ? "待探测" : profile.available ? "可用" : "不可用"}</span></div>
+                <p className="muted-text">{profile.tier === "cloud" ? "云端" : "本地边端"}{profile.provider === "ollama" && " · Ollama"}{profile.probe_latency_ms != null && ` · 探测 ${formatNumber(profile.probe_latency_ms, 1)} ms`}{profile.last_latency_ms != null && ` · 最近调用 ${formatNumber(profile.last_latency_ms, 0)} ms`}</p>
+                {profile.error && <p className="muted-text">{profile.error}</p>}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : !models.error && <Empty>{models.loading ? "正在探测模型…" : "当前应用未配置规划模型。"}</Empty>}
+    </Panel>
   );
 }
