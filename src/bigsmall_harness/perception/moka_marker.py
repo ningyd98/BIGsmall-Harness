@@ -16,16 +16,12 @@ from bigsmall_harness.schemas import CameraFramePayload, ObservationPayload
 
 # 多视角标记颜色表；ID 从 1 开始，跨相机全局一致。
 MARKER_COLORS: tuple[tuple[int, int, int], ...] = (
-    (0, 255, 255),
     (255, 0, 255),
     (255, 255, 0),
-    (0, 128, 255),
 )
 MARKER_HSV_RANGES: tuple[tuple[tuple[int, int], ...], ...] = (
-    ((88, 102),),
     ((138, 158),),
     ((20, 35),),
-    ((8, 20),),
 )
 _MIN_MARKER_PX = 10
 

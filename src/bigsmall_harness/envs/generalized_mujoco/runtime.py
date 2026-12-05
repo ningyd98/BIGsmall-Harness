@@ -40,6 +40,40 @@ def _encode_png(rgb: np.ndarray) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def segment_segment_distance(
+    p1: np.ndarray, q1: np.ndarray, p2: np.ndarray, q2: np.ndarray
+) -> float:
+    """三维线段最小距离（Ericson 算法）。"""
+    d1 = q1 - p1
+    d2 = q2 - p2
+    r = p1 - p2
+    a = float(d1 @ d1)
+    e = float(d2 @ d2)
+    f = float(d2 @ r)
+    if a <= 1e-12 and e <= 1e-12:
+        return float(np.linalg.norm(p1 - p2))
+    if a <= 1e-12:
+        s = 0.0
+        t = min(1.0, max(0.0, f / e))
+    else:
+        c = float(d1 @ r)
+        if e <= 1e-12:
+            t = 0.0
+            s = min(1.0, max(0.0, -c / a))
+        else:
+            b = float(d1 @ d2)
+            denominator = a * e - b * b
+            s = min(1.0, max(0.0, (b * f - c * e) / denominator)) if denominator > 1e-12 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = min(1.0, max(0.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = min(1.0, max(0.0, (b - c) / a))
+    return float(np.linalg.norm((p1 + d1 * s) - (p2 + d2 * t)))
+
+
 def _quat_inverse(quat: np.ndarray) -> np.ndarray:
     return np.asarray(quat * np.array([1.0, -1.0, -1.0, -1.0]), dtype=float)
 
@@ -84,6 +118,7 @@ class SceneRuntime:
         self._compound_fault_pending = False
         self._compound_fault_fired = False
         self._collision_events: list[dict[str, Any]] = []
+        self._arm_collision_events: list[dict[str, Any]] = []
         self._last_step_contacts: set[tuple[str, str]] = set()
         self._object_dofs: dict[str, np.ndarray] = {}
         for entity_id in built.object_body_names:
@@ -105,6 +140,10 @@ class SceneRuntime:
     @property
     def collision_events(self) -> tuple[dict[str, Any], ...]:
         return tuple(self._collision_events)
+
+    @property
+    def arm_collision_events(self) -> tuple[dict[str, Any], ...]:
+        return tuple(self._arm_collision_events)
 
     @property
     def holding_object(self) -> str | None:
@@ -264,12 +303,81 @@ class SceneRuntime:
             "holding": self._holding[arm] is not None,
         }
 
+    def _arm_capsules(self, arm: str) -> tuple[tuple[np.ndarray, np.ndarray, float], ...]:
+        prefix = f"{arm}_"
+        body_names = [f"{prefix}link{i}" for i in range(1, 7)] + [f"{prefix}hand"]
+        points = [
+            np.asarray(self.data.xpos[self.model.body(name).id], dtype=float) for name in body_names
+        ]
+        fingers = [
+            np.asarray(self.data.xpos[self.model.body(f"{prefix}finger_{side}").id], dtype=float)
+            for side in ("left", "right")
+        ]
+        hand = points[-1]
+        segments: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for start, end, radius in zip(
+            points[:-1], points[1:], (0.025, 0.023, 0.021, 0.020, 0.018, 0.017), strict=False
+        ):
+            segments.append((start, end, radius))
+        for finger in fingers:
+            segments.append((hand, finger, 0.018))
+        return tuple(segments)
+
+    def min_arm_capsule_distance(self) -> float:
+        if not self.dual:
+            return 1.0
+        return float(
+            min(
+                segment_segment_distance(a0, a1, b0, b1)
+                for a0, a1, _ in self._arm_capsules("left")
+                for b0, b1, _ in self._arm_capsules("right")
+            )
+        )
+
     def min_arm_distance_m(self) -> float:
         if not self.dual:
             return 1.0
         left_tcp = np.asarray(self.arms["left"].tcp_position())
         right_tcp = np.asarray(self.arms["right"].tcp_position())
         return float(np.linalg.norm(left_tcp - right_tcp))
+
+    def move_both(
+        self,
+        left_target: tuple[float, float, float],
+        right_target: tuple[float, float, float],
+        *,
+        quat: tuple[float, float, float, float] = DOWNWARD_QUAT,
+        handover: bool = False,
+        max_cycles: int = 100,
+    ) -> tuple[bool, float]:
+        if not self.dual:
+            return False, 1.0
+        goals = {}
+        for arm, target in (("left", left_target), ("right", right_target)):
+            goal = self.arms[arm].solve_ik(target, quat, start_q=self.arms[arm].q)
+            if goal is None:
+                return False, self.min_arm_capsule_distance()
+            goals[arm] = goal
+        starts = {arm: self.arms[arm].q.copy() for arm in goals}
+        path = max(float(np.max(np.abs(goals[arm] - starts[arm]))) for arm in goals)
+        cycles = min(max_cycles, max(8, int(path / 0.035)))
+        minimum = 1.0
+        for index in range(cycles):
+            fraction = min(1.0, (index + 1) / cycles)
+            smooth = fraction**3 * (10 - 15 * fraction + 6 * fraction**2)
+            for arm in goals:
+                command = starts[arm] + (goals[arm] - starts[arm]) * smooth
+                self.data.ctrl[self.arms[arm].actuator_ids] = np.clip(
+                    command, self.arms[arm].lower, self.arms[arm].upper
+                )
+            mujoco.mj_step(self.model, self.data, nstep=4)
+            self._clamp_object_velocities()
+            self._record_contacts()
+            minimum = min(minimum, self.min_arm_capsule_distance())
+            threshold = 0.020 if handover else 0.040
+            if minimum < threshold:
+                return False, minimum
+        return True, minimum
 
     # ------------------------------------------------------------------ 动作
     def open_gripper(self, arm: str) -> None:
@@ -480,6 +588,11 @@ class SceneRuntime:
             second = self.model.geom(int(contact.geom2)).name
             if "finger" in first or "finger" in second:
                 contacts.add((first, second))
+            left_right = (first.startswith("left_") and second.startswith("right_")) or (
+                second.startswith("left_") and first.startswith("right_")
+            )
+            if left_right:
+                self._arm_collision_events.append({"geoms": [first, second]})
         for pair in contacts - self._last_step_contacts:
             self._collision_events.append({"geoms": list(pair)})
         self._last_step_contacts = contacts

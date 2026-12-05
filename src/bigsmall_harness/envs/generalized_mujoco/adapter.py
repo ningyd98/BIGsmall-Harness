@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
+from bigsmall_harness.envs.generalized_mujoco.dual_arm_suite import DualArmSceneSuite
 from bigsmall_harness.envs.generalized_mujoco.observation import (
     build_observation,
     stable_context_hash,
@@ -17,7 +18,10 @@ from bigsmall_harness.envs.generalized_mujoco.scene_builder import (
     scene_instruction,
     scene_task_ids,
 )
-from bigsmall_harness.envs.generalized_mujoco.single_arm_suite import SingleArmSceneSuite
+from bigsmall_harness.envs.generalized_mujoco.single_arm_suite import (
+    SingleArmSceneSuite,
+    SuiteActionResult,
+)
 from bigsmall_harness.perception.multi_object_rgbd import MultiObjectPerception
 from bigsmall_harness.schemas import (
     ActionPayload,
@@ -62,7 +66,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._seed_override = seed
         self._runtime: SceneRuntime | None = None
         self._perception = MultiObjectPerception()
-        self._suite: SingleArmSceneSuite | None = None
+        self._suite: SingleArmSceneSuite | DualArmSceneSuite | None = None
         self._episode_id = "uninitialized"
         self._task_id = ""
         self._seed = 0
@@ -138,8 +142,12 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             depth_dropout=depth_dropout,
         )
         self._perception.reset()
-        self._suite = SingleArmSceneSuite(self._runtime, seed=self._seed)
-        self._suite.observe_callback = self._refresh_online_frame
+        if task_id.startswith("S-D"):
+            self._suite = DualArmSceneSuite(self._runtime, seed=self._seed)
+            self._suite.observe_callback = self._refresh_online_frame
+        else:
+            self._suite = SingleArmSceneSuite(self._runtime, seed=self._seed)
+            self._suite.observe_callback = self._refresh_online_frame
         self._instruction = built.spec.instruction
         self._context_hash = stable_context_hash(task_id, self._seed, episode_id)
         return self.observe()
@@ -163,6 +171,10 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         )
         if self._suite is not None:
             self._suite.online_frame = self._perception.last_frame
+            if isinstance(self._suite, DualArmSceneSuite):
+                self._suite.moka_ids = tuple(
+                    int(value) for value in observation.metadata.get("moka_global_ids", [])
+                )
         return observation
 
     def hold(self, duration_s: float) -> StepFeedback:
@@ -197,7 +209,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._step_index += 1
         if action.kind in {"stop", "abstain"} or action.abstain:
             self._abstained = True
-            if self._suite is not None:
+            if isinstance(self._suite, SingleArmSceneSuite):
                 self._suite.abstained = True
             observation = self.observe()
             return StepFeedback(
@@ -225,18 +237,38 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                 observation=observation,
                 safety_violation=not math.isfinite(float(self._runtime.data.time)),
             )
+        if isinstance(result, dict):
+            accepted = bool(result.get("accepted", False))
+            error_code = result.get("error_code")
+            message = str(result.get("message", ""))
+            details = dict(result)
+            done = bool(result.get("done", False))
+        elif isinstance(result, SuiteActionResult):
+            accepted = bool(result.accepted)
+            error_code = result.error_code
+            message = result.message
+            details = result.details or {}
+            done = result.done
+        else:
+            accepted = False
+            error_code = "UNEXPECTED_SUITE_RESULT"
+            message = type(result).__name__
+            details = {}
+            done = False
         observation = self.observe()
         safety = not bool((self._runtime.data.qpos == self._runtime.data.qpos).all())
+        if isinstance(self._suite, DualArmSceneSuite):
+            safety = safety or bool(self._runtime.arm_collision_events)
         return StepFeedback(
-            accepted=result.accepted,
-            done=result.done,
-            error_code=result.error_code,
-            message=result.message,
+            accepted=accepted,
+            done=done,
+            error_code=error_code,
+            message=message,
             physics_steps=0,
             sim_time_s=observation.sim_time_s,
             safety_violation=safety,
             observation=observation,
-            details=result.details or {},
+            details=details,
         )
 
     def evaluate_offline(self) -> OfflineEvaluation:

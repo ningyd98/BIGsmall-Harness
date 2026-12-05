@@ -640,7 +640,7 @@ def _base_objects(
                 color="blue",
                 kind="basket",
                 center_m=(0.50, 0.0, 0.0),
-                size_m=(0.13, 0.16, 0.09),
+                size_m=(0.22, 0.28, 0.09),
             )
         ]
         special.update(parallel=True, left_colors=("red", "orange"), right_colors=("blue", "green"))
@@ -852,6 +852,11 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
             'rgba="0.90 0.90 0.86 1"/>'
         )
     hand_offset = (0.06 * scale, 0.0, 0.0)
+    wrist_quat = (
+        "0.707107 0 0.707107 0"
+        if not prefix
+        else ("0.707107 0.707107 0 0" if prefix == "left_" else "0.707107 -0.707107 0 0")
+    )
     lines.extend(
         [
             f'<body name="{prefix}hand" pos="{_fmt(hand_offset)}">',
@@ -861,7 +866,16 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
             'rgba="0.18 0.18 0.20 1"/>',
             f'<site name="{prefix}tcp" pos="0.112 0 0" size="0.008"/>',
             f'<camera name="{prefix}wrist_rgb" pos="{_fmt(WRIST_CAM_OFFSET)}" '
-            'quat="0.707107 0 0.707107 0" fovy="55"/>',
+            f'quat="{wrist_quat}" fovy="55"/>',
+            (
+                f'<geom name="{prefix}marker_geom" type="sphere" size="0.018" '
+                f'pos="0.02 0 0.050" contype="0" conaffinity="0" group="2" '
+                f'rgba="{0.92 if prefix == "left_" else 0.95} '
+                f"{0.08 if prefix == 'left_' else 0.90} "
+                f'{0.82 if prefix == "left_" else 0.08} 1"/>'
+                if prefix
+                else ""
+            ),
             f'<body name="{prefix}finger_left" pos="0.082 0.010 0">',
             f'<joint name="{prefix}finger_left_joint" type="slide" axis="0 1 0" '
             'range="0 0.04" damping="2.0"/>',
