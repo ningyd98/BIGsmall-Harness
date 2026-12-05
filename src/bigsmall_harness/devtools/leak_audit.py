@@ -1,0 +1,99 @@
+"""AST-based Zero-Ground-Truth-Leakage auditor for online perception, gating, and agent modules."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+FORBIDDEN_GT_NAMES: frozenset[str] = frozenset(
+    {
+        "oracle_label",
+        "object_position_m",
+        "qpos",
+        "qvel",
+        "ground_truth",
+        "fault_injection_truth",
+        "gt_top_center",
+    }
+)
+
+DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
+    "src/bigsmall_harness/core/evidence.py",
+    "src/bigsmall_harness/core/recovery.py",
+    "src/bigsmall_harness/runtime",
+    "src/bigsmall_harness/middleware",
+    "src/bigsmall_harness/tools/toolkit.py",
+    "src/bigsmall_harness/tools/mcp_bridge.py",
+)
+
+
+@dataclass(frozen=True)
+class LeakFinding:
+    file: str
+    line: int
+    symbol: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class LeakAuditReport:
+    ok: bool
+    files_scanned: int
+    findings: tuple[LeakFinding, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "files_scanned": self.files_scanned,
+            "findings": [asdict(f) for f in self.findings],
+        }
+
+
+def audit_python_file(path: Path) -> list[LeakFinding]:
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    findings: list[LeakFinding] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in FORBIDDEN_GT_NAMES:
+            findings.append(
+                LeakFinding(file=str(path), line=node.lineno, symbol=node.id, kind="name")
+            )
+        elif isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_GT_NAMES:
+            findings.append(
+                LeakFinding(file=str(path), line=node.lineno, symbol=node.attr, kind="attribute")
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value in FORBIDDEN_GT_NAMES:
+                findings.append(
+                    LeakFinding(
+                        file=str(path), line=node.lineno, symbol=node.value, kind="string_key"
+                    )
+                )
+    return findings
+
+
+def run_leak_audit(
+    repo_root: Path,
+    *,
+    relative_paths: tuple[str, ...] = DEFAULT_ONLINE_SCAN_PATHS,
+) -> LeakAuditReport:
+    root = repo_root.resolve()
+    files: list[Path] = []
+    for rel in relative_paths:
+        target = root / rel
+        if target.is_file() and target.suffix == ".py":
+            files.append(target)
+        elif target.is_dir():
+            files.extend(sorted(p for p in target.rglob("*.py") if "__pycache__" not in p.parts))
+
+    all_findings: list[LeakFinding] = []
+    for file_path in files:
+        all_findings.extend(audit_python_file(file_path))
+
+    return LeakAuditReport(
+        ok=len(all_findings) == 0,
+        files_scanned=len(files),
+        findings=tuple(all_findings),
+    )

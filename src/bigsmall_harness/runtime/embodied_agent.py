@@ -1,0 +1,367 @@
+"""Benchmark-neutral EmbodiedAgent orchestrating Planner, Context, Toolkit, and Middlewares."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from bigsmall_harness.middleware import (
+    ActionContext,
+    ConsistencyGateMiddleware,
+    EffectRecoveryMiddleware,
+    MiddlewarePipeline,
+    WorldClockMiddleware,
+)
+from bigsmall_harness.protocols.transport import BenchmarkClient
+from bigsmall_harness.runtime.context_engine import ContextEngine, TurnRecord
+from bigsmall_harness.runtime.planners import BasePlanner, EdgeFeedbackVerifier
+from bigsmall_harness.schemas import (
+    ActionPayload,
+    EpisodeResultV1,
+    ProvenanceRecord,
+)
+from bigsmall_harness.tools import SafeCodeSandbox, Toolkit
+
+
+@dataclass(frozen=True)
+class AgentRunConfig:
+    agent_id: str = "bigsmall-agent-v1"
+    max_turns: int = 20
+    keep_recent_turns: int = 4
+    compression_enabled: bool = True
+    enable_edge_feedback: bool = True
+    recovery_deadline_sim_s: float = 120.0
+    icl_context: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class EmbodiedAgent:
+    """Runs a complete closed-loop episode against any isolated BenchmarkClient."""
+
+    def __init__(
+        self,
+        *,
+        planner: BasePlanner,
+        pipeline: MiddlewarePipeline | None = None,
+        toolkit: Toolkit | None = None,
+        config: AgentRunConfig | None = None,
+        feedback_verifier: EdgeFeedbackVerifier | None = None,
+        code_sandbox: SafeCodeSandbox | None = None,
+    ) -> None:
+        self._planner = planner
+        self._pipeline = pipeline or MiddlewarePipeline()
+        self._toolkit = toolkit or Toolkit()
+        self._config = config or AgentRunConfig()
+        self._feedback = feedback_verifier or EdgeFeedbackVerifier()
+        self._sandbox = code_sandbox or SafeCodeSandbox()
+
+    def _find_middleware(self, cls: type[Any]) -> Any | None:
+        for mw in self._pipeline.middlewares:
+            if isinstance(mw, cls):
+                return mw
+        return None
+
+    def run_episode(
+        self,
+        *,
+        client: BenchmarkClient,
+        run_id: str,
+        case_id: str,
+        task_id: str,
+        seed: int,
+        instruction: str,
+        provenance: ProvenanceRecord,
+        trace_dir: Path | None = None,
+    ) -> EpisodeResultV1:
+        t_wall0 = time.monotonic()
+        episode_id = f"{run_id}-{case_id}"
+        obs = client.start_episode(task_id=task_id, seed=seed, episode_id=episode_id)
+        context_engine = ContextEngine(
+            keep_recent_turns=self._config.keep_recent_turns,
+            compression_enabled=self._config.compression_enabled,
+        )
+        world_clock: WorldClockMiddleware | None = self._find_middleware(WorldClockMiddleware)
+        gate_mw: ConsistencyGateMiddleware | None = self._find_middleware(ConsistencyGateMiddleware)
+        recovery_mw: EffectRecoveryMiddleware | None = self._find_middleware(
+            EffectRecoveryMiddleware
+        )
+
+        trace_events: list[dict[str, Any]] = []
+        cloud_requests = 0
+        edge_requests = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        app_bytes = 0
+        steps_executed = 0
+        online_reported_complete = False
+        safe_stopped = False
+        failure_reason: str | None = None
+        local_retries_used = 0
+
+        for turn_idx in range(self._config.max_turns):
+            source_obs = obs
+            proposal = self._planner.propose(
+                instruction=instruction,
+                observation=source_obs,
+                history=context_engine.render_prompt_history(),
+                step_index=turn_idx,
+                icl_context=self._config.icl_context,
+            )
+            prompt_tokens += proposal.prompt_tokens
+            completion_tokens += proposal.completion_tokens
+            app_bytes += proposal.sent_bytes + proposal.received_bytes
+            if proposal.is_cloud_call:
+                cloud_requests += 1
+
+            wait_info: dict[str, Any] = {}
+            if proposal.is_cloud_call and world_clock is not None:
+                accounting, refreshed = world_clock.advance_for_remote_call(
+                    client,
+                    episode_id=episode_id,
+                    sent_bytes=proposal.sent_bytes,
+                    received_bytes=proposal.received_bytes,
+                    inference_wall_s=proposal.wall_latency_s,
+                )
+                wait_info = {
+                    "network_wait_s": accounting.network_wait_s,
+                    "inference_wait_s": accounting.inference_wait_s,
+                    "total_hold_s": accounting.total_hold_s,
+                    "dropped": accounting.dropped,
+                }
+                if refreshed is not None:
+                    obs = refreshed
+                if accounting.dropped:
+                    trace_events.append(
+                        {
+                            "turn": turn_idx,
+                            "sim_time_s": obs.sim_time_s,
+                            "event": "network_drop",
+                            "wait": wait_info,
+                        }
+                    )
+                    context_engine.append(
+                        TurnRecord(
+                            turn_index=turn_idx,
+                            sim_time_s=obs.sim_time_s,
+                            action_summary="cloud_request",
+                            feedback_summary=accounting.drop_reason or "network_drop",
+                            accepted=False,
+                            middleware_outcomes=("NETWORK_DROP",),
+                        )
+                    )
+                    continue
+
+            action = proposal.action
+            if action.kind == "code_as_policy" and action.code_source:
+                sb_res = self._sandbox.execute(
+                    action.code_source,
+                    context={"tcp_pose": list(obs.tcp_pose), "metadata": obs.metadata},
+                )
+                if not sb_res.ok:
+                    trace_events.append(
+                        {
+                            "turn": turn_idx,
+                            "sim_time_s": obs.sim_time_s,
+                            "event": "sandbox_rejected",
+                            "error": sb_res.error,
+                        }
+                    )
+                    context_engine.append(
+                        TurnRecord(
+                            turn_index=turn_idx,
+                            sim_time_s=obs.sim_time_s,
+                            action_summary="code_as_policy",
+                            feedback_summary=sb_res.error or "sandbox_rejected",
+                            accepted=False,
+                            middleware_outcomes=("SANDBOX_REJECT",),
+                        )
+                    )
+                    continue
+                if sb_res.waypoints:
+                    action = ActionPayload(
+                        **{
+                            **action.model_dump(),
+                            "kind": "eef_pose",
+                            "target_pose": sb_res.waypoints[0],
+                            "chunk": tuple({"target_pose": list(pt)} for pt in sb_res.waypoints),
+                        }
+                    )
+
+            if action.kind == "stop":
+                online_reported_complete = True
+                trace_events.append(
+                    {
+                        "turn": turn_idx,
+                        "sim_time_s": obs.sim_time_s,
+                        "event": "agent_stop",
+                        "rationale": proposal.rationale,
+                    }
+                )
+                break
+
+            ctx = ActionContext(
+                episode_id=episode_id,
+                task_id=task_id,
+                observation=obs,
+                source_observation=source_obs,
+                action=action,
+                cloud_requests_used=cloud_requests,
+                edge_requests_used=edge_requests,
+                tokens_used=prompt_tokens + completion_tokens,
+                local_retries_used=local_retries_used,
+                recovery_deadline_sim_s=self._config.recovery_deadline_sim_s,
+            )
+            final_action, pre_decisions, pre_verdict = self._pipeline.run_before_action(ctx)
+            outcomes = tuple(f"{d.middleware}:{d.outcome}" for d in pre_decisions)
+
+            if pre_verdict.outcome != "ALLOW":
+                trace_events.append(
+                    {
+                        "turn": turn_idx,
+                        "sim_time_s": obs.sim_time_s,
+                        "event": "pre_action_blocked",
+                        "action_id": final_action.action_id,
+                        "outcome": pre_verdict.outcome,
+                        "reasons": list(pre_verdict.reasons),
+                        "wait": wait_info,
+                    }
+                )
+                context_engine.append(
+                    TurnRecord(
+                        turn_index=turn_idx,
+                        sim_time_s=obs.sim_time_s,
+                        action_summary=f"{final_action.kind}:{final_action.skill_name or ''}",
+                        feedback_summary=",".join(pre_verdict.reasons),
+                        accepted=False,
+                        middleware_outcomes=outcomes,
+                    )
+                )
+                if pre_verdict.outcome == "SAFE_STOP":
+                    safe_stopped = True
+                    failure_reason = ",".join(pre_verdict.reasons) or "SAFE_STOP"
+                    break
+                continue
+
+            feedback = client.step(episode_id, final_action)
+            steps_executed += 1
+            if feedback.observation is not None:
+                obs = feedback.observation
+
+            post_decisions = self._pipeline.run_after_step(ctx, feedback)
+            fb_summary = feedback.message
+            if self._config.enable_edge_feedback:
+                verdict = self._feedback.verify(action=final_action, observation=obs)
+                if verdict.edge_request:
+                    edge_requests += 1
+                fb_summary = f"{feedback.message} | edge_verify={verdict.summary}"
+
+            if any(d.outcome == "LOCAL_RECOVER" for d in post_decisions):
+                local_retries_used += 1
+
+            trace_events.append(
+                {
+                    "turn": turn_idx,
+                    "sim_time_s": obs.sim_time_s,
+                    "event": "step_executed",
+                    "action_id": final_action.action_id,
+                    "kind": final_action.kind,
+                    "skill_name": final_action.skill_name,
+                    "accepted": feedback.accepted,
+                    "done": feedback.done,
+                    "safety_violation": feedback.safety_violation,
+                    "rationale": proposal.rationale,
+                    "pre_decisions": [
+                        {
+                            "middleware": d.middleware,
+                            "outcome": d.outcome,
+                            "reasons": list(d.reasons),
+                        }
+                        for d in pre_decisions
+                    ],
+                    "post_decisions": [
+                        {
+                            "middleware": d.middleware,
+                            "outcome": d.outcome,
+                            "reasons": list(d.reasons),
+                        }
+                        for d in post_decisions
+                    ],
+                    "wait": wait_info,
+                }
+            )
+            context_engine.append(
+                TurnRecord(
+                    turn_index=turn_idx,
+                    sim_time_s=obs.sim_time_s,
+                    action_summary=f"{final_action.kind}:{final_action.skill_name or ''}",
+                    feedback_summary=fb_summary,
+                    accepted=feedback.accepted,
+                    middleware_outcomes=outcomes,
+                )
+            )
+
+            if feedback.safety_violation or any(d.outcome == "SAFE_STOP" for d in post_decisions):
+                safe_stopped = True
+                failure_reason = feedback.error_code or "SAFE_STOP"
+                break
+            if feedback.done:
+                online_reported_complete = True
+                break
+
+        offline = client.stop_episode(episode_id)
+        wall_duration_s = round(time.monotonic() - t_wall0, 6)
+
+        trace_path_str: str | None = None
+        if trace_dir is not None:
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            events_file = trace_dir / "events.jsonl"
+            events_file.write_text(
+                "\n".join(json.dumps(ev, sort_keys=True) for ev in trace_events)
+                + ("\n" if trace_events else ""),
+                encoding="utf-8",
+            )
+            trace_path_str = str(events_file)
+
+        status: Literal["COMPLETED", "FAILED", "TIMEOUT", "SAFE_STOPPED", "ERROR"]
+        if safe_stopped or offline.safety_violation:
+            status = "SAFE_STOPPED"
+        elif offline.physical_success:
+            status = "COMPLETED"
+        else:
+            status = "FAILED"
+
+        return EpisodeResultV1(
+            run_id=run_id,
+            case_id=case_id,
+            benchmark=provenance.benchmark,
+            task_id=task_id,
+            seed=seed,
+            status=status,
+            physical_success=offline.physical_success,
+            online_reported_complete=online_reported_complete,
+            score=offline.score,
+            safety_violation=offline.safety_violation,
+            completed_resubmissions=(
+                recovery_mw.completed_resubmissions if recovery_mw is not None else 0
+            ),
+            steps_executed=steps_executed,
+            sim_duration_s=round(obs.sim_time_s, 6),
+            wall_duration_s=wall_duration_s,
+            cloud_requests=cloud_requests,
+            edge_requests=edge_requests,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            app_bytes=app_bytes,
+            gate_rejections=gate_mw.rejections if gate_mw is not None else 0,
+            local_recoveries=recovery_mw.local_recoveries if recovery_mw is not None else 0,
+            failure_reason=failure_reason or offline.failure_reason,
+            provenance=provenance,
+            native_metrics={
+                **offline.native_metrics,
+                "context_compressions": context_engine.compressions_performed,
+            },
+            trace_path=trace_path_str,
+        )

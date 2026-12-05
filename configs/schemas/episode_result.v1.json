@@ -1,0 +1,261 @@
+{
+  "$defs": {
+    "ProvenanceRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_config_sha256": {
+          "title": "Agent Config Sha256",
+          "type": "string"
+        },
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "benchmark": {
+          "title": "Benchmark",
+          "type": "string"
+        },
+        "clock_domain": {
+          "enum": [
+            "WALL_TIME_V1",
+            "SIM_TIME_V1"
+          ],
+          "title": "Clock Domain",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "git_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Git Commit"
+        },
+        "icl_package_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icl Package Sha256"
+        },
+        "manifest_sha256": {
+          "title": "Manifest Sha256",
+          "type": "string"
+        },
+        "safety_profile": {
+          "title": "Safety Profile",
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "inprocess",
+            "http",
+            "subprocess",
+            "docker"
+          ],
+          "title": "Transport",
+          "type": "string"
+        }
+      },
+      "required": [
+        "benchmark",
+        "manifest_sha256",
+        "agent_id",
+        "agent_config_sha256",
+        "clock_domain",
+        "transport",
+        "safety_profile"
+      ],
+      "title": "ProvenanceRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "app_bytes": {
+      "default": 0,
+      "minimum": 0,
+      "title": "App Bytes",
+      "type": "integer"
+    },
+    "benchmark": {
+      "minLength": 1,
+      "title": "Benchmark",
+      "type": "string"
+    },
+    "case_id": {
+      "minLength": 1,
+      "title": "Case Id",
+      "type": "string"
+    },
+    "cloud_requests": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Cloud Requests",
+      "type": "integer"
+    },
+    "completed_resubmissions": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Completed Resubmissions",
+      "type": "integer"
+    },
+    "completion_tokens": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Completion Tokens",
+      "type": "integer"
+    },
+    "edge_requests": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Edge Requests",
+      "type": "integer"
+    },
+    "failure_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure Reason"
+    },
+    "gate_rejections": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Gate Rejections",
+      "type": "integer"
+    },
+    "local_recoveries": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Local Recoveries",
+      "type": "integer"
+    },
+    "native_metrics": {
+      "additionalProperties": true,
+      "title": "Native Metrics",
+      "type": "object"
+    },
+    "online_reported_complete": {
+      "title": "Online Reported Complete",
+      "type": "boolean"
+    },
+    "physical_success": {
+      "title": "Physical Success",
+      "type": "boolean"
+    },
+    "prompt_tokens": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Prompt Tokens",
+      "type": "integer"
+    },
+    "provenance": {
+      "$ref": "#/$defs/ProvenanceRecord"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "safety_violation": {
+      "default": false,
+      "title": "Safety Violation",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "score": {
+      "minimum": 0.0,
+      "title": "Score",
+      "type": "number"
+    },
+    "seed": {
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "sim_duration_s": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Sim Duration S",
+      "type": "number"
+    },
+    "status": {
+      "enum": [
+        "COMPLETED",
+        "FAILED",
+        "TIMEOUT",
+        "SAFE_STOPPED",
+        "ERROR"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "steps_executed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Steps Executed",
+      "type": "integer"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "trace_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Trace Path"
+    },
+    "wall_duration_s": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Wall Duration S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "run_id",
+    "case_id",
+    "benchmark",
+    "task_id",
+    "seed",
+    "status",
+    "physical_success",
+    "online_reported_complete",
+    "score",
+    "provenance"
+  ],
+  "title": "EpisodeResultV1",
+  "type": "object"
+}

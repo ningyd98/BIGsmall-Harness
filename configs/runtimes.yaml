@@ -1,0 +1,105 @@
+schema_version: 1
+project: BIGsmall-Harness
+sibling_bigsmall_rel: "../BIGsmall"
+
+safety_boundary:
+  runtime_profile: simulation
+  real_motion_dispatch_enabled: false
+  hardware_execution_gate: LOCKED
+  sim_time_allowed_on_real_robot: false
+
+gpu_policy:
+  vram_guard_enabled: true
+  exclusive_profiles:
+    - isaac_sim
+  coexisting_profiles:
+    - core_harness
+    - bigsmall_mujoco
+    - libero
+    - ollama_local
+
+runtimes:
+  core_harness:
+    description: "Standalone BIGsmall-Harness orchestrator, middleware, ICL, CLI, and offline CI"
+    python_rel: ".venv/bin/python"
+    platforms: ["linux", "darwin"]
+    env:
+      RUNTIME_PROFILE: "simulation"
+      REAL_MOTION_DISPATCH_ENABLED: "false"
+    probes:
+      - name: "package_import"
+        args: ["-c", "import bigsmall_harness; print(bigsmall_harness.__version__)"]
+      - name: "pydantic_import"
+        args: ["-c", "import pydantic; print(pydantic.__version__)"]
+
+  libero:
+    description: "Isolated Python 3.11 LIBERO / LIBERO-PRO / LIBERO-Long++ MuJoCo worker (M3)"
+    python_rel: ".envs/libero/bin/python"
+    platforms: ["linux", "darwin"]
+    optional: true
+    env:
+      MUJOCO_GL: "egl"
+      PYOPENGL_PLATFORM: "egl"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    probes:
+      - name: "libero_import"
+        args: ["-c", "import libero.libero, robosuite, mujoco; print(mujoco.__version__)"]
+
+  bigsmall_mujoco:
+    description: "Sibling BIGsmall Franka Panda MuJoCo EGL tabletop simulator"
+    python_rel: "../BIGsmall/.venv/bin/python"
+    extra_pythonpath_rel: "../BIGsmall/src"
+    platforms: ["linux", "darwin"]
+    optional: true
+    env:
+      RUNTIME_PROFILE: "simulation"
+      SIM_BACKEND: "mujoco"
+      MUJOCO_GL: "egl"
+      REAL_MOTION_DISPATCH_ENABLED: "false"
+    probes:
+      - name: "mujoco_import"
+        args: ["-c", "import mujoco, cloud_edge_robot_arm; print(mujoco.__version__)"]
+
+  ros2_moveit:
+    description: "Sibling ROS 2 Jazzy + MoveIt 2 planning-only safety dry-run environment (M3)"
+    mamba_exe_rel: "../BIGsmall/cache/micromamba/bin/micromamba"
+    mamba_root_rel: "../BIGsmall/cache/mamba"
+    conda_env: "bigsmall-ros2-jazzy-moveit"
+    platforms: ["linux"]
+    optional: true
+
+  isaac_sim:
+    description: "Sibling NVIDIA Isaac Sim 6.0 standalone cross-backend simulator (M3)"
+    python_rel: "../BIGsmall/cache/isaac-sim-6.0/bin/python"
+    extra_pythonpath_rel: "../BIGsmall/src"
+    platforms: ["linux"]
+    optional: true
+    requires_gpu: true
+    conflicts_with: ["ollama_local"]
+    env:
+      RUNTIME_PROFILE: "simulation"
+      SIM_BACKEND: "isaac"
+      ISAAC_RUNTIME_MODE: "standalone"
+      REAL_MOTION_DISPATCH_ENABLED: "false"
+
+  ollama_local:
+    description: "Local Ollama VLM/LLM serving for edge feedback subagent (4B/8B/12B)"
+    binary_candidates:
+      - "/home/ningyd/.local/bin/ollama"
+      - "ollama"
+    endpoint: "http://127.0.0.1:11434"
+    platforms: ["linux", "darwin"]
+    optional: true
+    requires_gpu: true
+    recommended_edge_models:
+      - "qwen3-vl-candidate:4b-instruct"
+      - "qwen3-vl-research:8b-instruct-q8_0"
+      - "gemma4-research:12b-it-qat"
+
+  docker_transport:
+    description: "Optional OCI/Docker container transport (zero-Docker subprocess used by default)"
+    binary_candidates:
+      - "docker"
+    platforms: ["linux", "darwin"]
+    optional: true

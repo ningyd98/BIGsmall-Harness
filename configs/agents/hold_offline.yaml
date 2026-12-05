@@ -1,0 +1,11 @@
+agent_id: hold_offline_v1
+planner_kind: hold
+max_turns: 4
+clock_domain: SIM_TIME_V1
+pause_world_during_thinking: false
+collaboration_mode: ETEAC
+enable_gate: true
+gate_mode: full
+enable_recovery: true
+enable_safety_shield: true
+safety_profile: default

@@ -1,0 +1,15 @@
+agent_id: scripted_full_v1
+planner_kind: scripted_pick_place
+max_turns: 12
+keep_recent_turns: 4
+compression_enabled: true
+enable_edge_feedback: true
+clock_domain: SIM_TIME_V1
+pause_world_during_thinking: false
+collaboration_mode: ETEAC
+max_cloud_calls: 10
+enable_gate: true
+gate_mode: full
+enable_recovery: true
+enable_safety_shield: true
+safety_profile: default

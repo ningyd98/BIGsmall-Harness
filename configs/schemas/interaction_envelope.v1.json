@@ -1,0 +1,99 @@
+{
+  "additionalProperties": false,
+  "description": "Wire protocol envelope modeled on roborsi_interaction_envelope.v1.json.",
+  "properties": {
+    "benchmark": {
+      "minLength": 1,
+      "title": "Benchmark",
+      "type": "string"
+    },
+    "clock_domain": {
+      "default": "SIM_TIME_V1",
+      "enum": [
+        "WALL_TIME_V1",
+        "SIM_TIME_V1"
+      ],
+      "title": "Clock Domain",
+      "type": "string"
+    },
+    "episode_id": {
+      "minLength": 1,
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "task",
+        "start_result",
+        "observation",
+        "action",
+        "hold",
+        "episode_stop",
+        "benchmark_query",
+        "query_result",
+        "step_result",
+        "native_result",
+        "evaluation_result",
+        "error"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sim_time_s": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sim Time S"
+    },
+    "wall_time_s": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Wall Time S"
+    }
+  },
+  "required": [
+    "kind",
+    "benchmark",
+    "episode_id"
+  ],
+  "title": "InteractionEnvelopeV1",
+  "type": "object"
+}

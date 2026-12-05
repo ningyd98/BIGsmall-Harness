@@ -1,0 +1,368 @@
+{
+  "$defs": {
+    "AssetSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "file",
+          "enum": [
+            "file",
+            "directory"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "path",
+        "sha256"
+      ],
+      "title": "AssetSpec",
+      "type": "object"
+    },
+    "BenchmarkTaskSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "instruction": {
+          "minLength": 1,
+          "title": "Instruction",
+          "type": "string"
+        },
+        "instructions_by_seed": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Instructions By Seed",
+          "type": "object"
+        },
+        "max_steps": {
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "native": {
+          "additionalProperties": true,
+          "title": "Native",
+          "type": "object"
+        },
+        "native_by_seed": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Native By Seed",
+          "type": "object"
+        },
+        "seeds": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Seeds",
+          "type": "array"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "seeds",
+        "instruction",
+        "max_steps"
+      ],
+      "title": "BenchmarkTaskSpec",
+      "type": "object"
+    },
+    "CapabilitiesSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "action_schema": {
+          "additionalProperties": true,
+          "title": "Action Schema",
+          "type": "object"
+        },
+        "observation_channels": {
+          "default": [
+            "rgb",
+            "depth",
+            "proprio"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Observation Channels",
+          "type": "array"
+        },
+        "supported_action_kinds": {
+          "default": [
+            "skill",
+            "eef_pose",
+            "directional_delta",
+            "action_chunk",
+            "code_as_policy",
+            "hold",
+            "observe",
+            "stop"
+          ],
+          "items": {
+            "enum": [
+              "skill",
+              "eef_pose",
+              "directional_delta",
+              "action_chunk",
+              "code_as_policy",
+              "hold",
+              "observe",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "title": "Supported Action Kinds",
+          "type": "array"
+        },
+        "supports_non_pausing_hold": {
+          "default": true,
+          "title": "Supports Non Pausing Hold",
+          "type": "boolean"
+        }
+      },
+      "title": "CapabilitiesSpec",
+      "type": "object"
+    },
+    "EvaluationSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "aggregation": {
+          "default": "case_mean",
+          "enum": [
+            "case_mean",
+            "task_weighted_success_rate",
+            "task_weighted_mean"
+          ],
+          "title": "Aggregation",
+          "type": "string"
+        },
+        "error_denominator": {
+          "default": "expected",
+          "enum": [
+            "expected",
+            "valid"
+          ],
+          "title": "Error Denominator",
+          "type": "string"
+        },
+        "score_metric": {
+          "default": "task_score",
+          "minLength": 1,
+          "title": "Score Metric",
+          "type": "string"
+        },
+        "success_metric": {
+          "default": "physical_success",
+          "minLength": 1,
+          "title": "Success Metric",
+          "type": "string"
+        }
+      },
+      "title": "EvaluationSpec",
+      "type": "object"
+    },
+    "ResourceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cpus": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "title": "Cpus",
+          "type": "number"
+        },
+        "gpus": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Gpus",
+          "type": "integer"
+        },
+        "memory_mb": {
+          "default": 2048,
+          "minimum": 128,
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "startup_timeout_s": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "title": "Startup Timeout S",
+          "type": "number"
+        }
+      },
+      "title": "ResourceSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Benchmark declaration modeled on roborsi_benchmark_manifest.v1.json.",
+  "properties": {
+    "adapter_command": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Adapter Command",
+      "type": "array"
+    },
+    "adapter_version": {
+      "minLength": 1,
+      "title": "Adapter Version",
+      "type": "string"
+    },
+    "assets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AssetSpec"
+      },
+      "title": "Assets",
+      "type": "array"
+    },
+    "assets_version": {
+      "default": "v1",
+      "minLength": 1,
+      "title": "Assets Version",
+      "type": "string"
+    },
+    "benchmark": {
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "title": "Benchmark",
+      "type": "string"
+    },
+    "benchmark_commit": {
+      "default": "0000000000000000000000000000000000000000",
+      "pattern": "^[0-9a-f]{40}$",
+      "title": "Benchmark Commit",
+      "type": "string"
+    },
+    "benchmark_version": {
+      "minLength": 1,
+      "title": "Benchmark Version",
+      "type": "string"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/CapabilitiesSpec"
+    },
+    "clock_domain": {
+      "default": "SIM_TIME_V1",
+      "enum": [
+        "WALL_TIME_V1",
+        "SIM_TIME_V1"
+      ],
+      "title": "Clock Domain",
+      "type": "string"
+    },
+    "evaluation": {
+      "$ref": "#/$defs/EvaluationSpec"
+    },
+    "image_digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image Digest"
+    },
+    "image_repository": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image Repository"
+    },
+    "resources": {
+      "$ref": "#/$defs/ResourceSpec"
+    },
+    "runtime_profile": {
+      "default": "core_mujoco",
+      "minLength": 1,
+      "title": "Runtime Profile",
+      "type": "string"
+    },
+    "safety_profile": {
+      "default": "default",
+      "minLength": 1,
+      "title": "Safety Profile",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "service_port": {
+      "default": 0,
+      "maximum": 65535,
+      "minimum": 0,
+      "title": "Service Port",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/$defs/BenchmarkTaskSpec"
+      },
+      "minItems": 1,
+      "title": "Tasks",
+      "type": "array"
+    },
+    "transport": {
+      "default": "subprocess",
+      "enum": [
+        "inprocess",
+        "http",
+        "subprocess",
+        "docker"
+      ],
+      "title": "Transport",
+      "type": "string"
+    }
+  },
+  "required": [
+    "benchmark",
+    "benchmark_version",
+    "adapter_version",
+    "tasks"
+  ],
+  "title": "BenchmarkManifestV1",
+  "type": "object"
+}
