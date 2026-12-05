@@ -32,6 +32,25 @@ _ALIASES = {
 }
 
 
+def _native_hardware_driver(
+    factory: DriverFactory,
+    *,
+    stage: SimToRealStage | None = None,
+    safety_limits: SafetyLimits | None = None,
+    adapter_kwargs: dict[str, Any] | None = None,
+    transport: Literal["inprocess", "subprocess"] | None = None,
+    task_id: str | None = None,
+    seed: int = 0,
+    **options: Any,
+) -> EmbodimentDriver:
+    del task_id, seed
+    if transport not in (None, "inprocess"):
+        raise ValueError("真机驱动使用本地 SDK 接口")
+    return factory(
+        stage=stage, safety_limits=safety_limits, **{**(adapter_kwargs or {}), **options}
+    )
+
+
 def _compat_driver(
     name: str,
     *,
@@ -84,9 +103,19 @@ class DriverRegistry:
     """延迟加载已安装的第三方入口点，隔离未选中驱动的依赖。"""
 
     def __init__(self, *, discover: bool = True) -> None:
+        from bigsmall_harness.drivers.hardware import HARDWARE_FACTORIES
+        from bigsmall_harness.drivers.ros2_moveit import ROS2MoveItDriver
+
         self._factories: dict[str, DriverFactory] = {
             name: partial(_compat_driver, name) for name in _BENCHMARKS
         }
+        self._factories["ros2_moveit"] = ROS2MoveItDriver
+        self._factories.update(
+            {
+                name: partial(_native_hardware_driver, factory)
+                for name, factory in HARDWARE_FACTORIES.items()
+            }
+        )
         self._plugins: dict[str, EntryPoint] = {}
         if discover:
             for plugin in entry_points(group="bigsmall_harness.drivers"):

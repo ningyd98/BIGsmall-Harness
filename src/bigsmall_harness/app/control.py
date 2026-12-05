@@ -14,8 +14,9 @@ from bigsmall_harness.app.hitl import HitlGate
 from bigsmall_harness.app.mission import MissionControl
 from bigsmall_harness.app.spec import AppSpec
 from bigsmall_harness.core.network import NetworkSchedule
-from bigsmall_harness.core.safety import SafetyLimits
+from bigsmall_harness.core.safety import HardwareUnlockToken, SafetyLimits, StagePromotionValidator
 from bigsmall_harness.drivers import EmbodimentDriver, EnvAdapterDriver
+from bigsmall_harness.drivers.hardware import BaseHardwareDriver
 from bigsmall_harness.middleware import (
     ActionContext,
     CloudEdgeSchedulerMiddleware,
@@ -39,6 +40,7 @@ class ActionController:
         sensors: SensorBus,
         events: EventBus,
         hitl: HitlGate,
+        hardware_unlock: HardwareUnlockToken | None = None,
     ) -> None:
         self.spec = spec
         self.driver = driver
@@ -46,6 +48,7 @@ class ActionController:
         self.sensors = sensors
         self.events = events
         self._hitl = hitl
+        self._hardware_unlock = hardware_unlock
         self._world_state: WorldState | None = None
         self._state_lock = RLock()
         self._frames: tuple[str, str] | None = None
@@ -69,7 +72,10 @@ class ActionController:
         self.clock = WorldClockMiddleware(
             clock_domain=driver.health().clock_domain,
             network_schedule=schedule,
-            pause_world_during_thinking=middleware.pause_world_during_thinking,
+            pause_world_during_thinking=(
+                middleware.pause_world_during_thinking
+                or driver.health().clock_domain != "SIM_TIME_V1"
+            ),
         )
         self.shield = SafetyShieldMiddleware(limits=limits)
         self.gate = ConsistencyGateMiddleware(
@@ -287,10 +293,20 @@ class ActionController:
                 observation=obs,
                 details={"shadow_only": health.stage == "shadow", "sent_to_hardware": False},
             )
-        if health.stage not in ("simulation", "dry_run") or (
-            health.stage == "simulation" and not self.driver.capabilities().is_simulated
-        ):
-            return self._blocked(obs, "HARDWARE_LOCKED", "真机运动入口未解锁")
+        if health.stage == "simulation" and not self.driver.capabilities().is_simulated:
+            return self._blocked(obs, "HARDWARE_LOCKED", "仿真阶段禁止真机运动")
+        if health.stage in ("supervised", "guarded_auto"):
+            try:
+                StagePromotionValidator.validate(
+                    health.stage,
+                    health.clock_domain,
+                    self.shield.config.limits,
+                    self._hardware_unlock,
+                )
+            except ValueError as exc:
+                return self._blocked(obs, "HARDWARE_LOCKED", str(exc))
+            if not isinstance(self.driver, BaseHardwareDriver):
+                return self._blocked(obs, "HARDWARE_LOCKED", "真机驱动缺少统一安全契约")
         self.events.publish(
             "action_dispatch",
             {"action": command.model_dump(mode="json"), "sim_time_s": obs.sim_time_s},
@@ -309,6 +325,51 @@ class ActionController:
         ]
         self.events.publish("action_feedback", result, mission_id=mission_id)
         return feedback
+
+    def preview_goal(
+        self,
+        action: ActionPayload,
+        source: ObservationPayload,
+        mission_id: str,
+        *,
+        observed: tuple[ObservationPayload, WorldState] | None = None,
+    ) -> StepFeedback | None:
+        obs, world = observed or self.observe(mission_id)
+        goal = action.model_copy(
+            update={
+                "source_observation_id": source.observation_id,
+                "source_context_hash": source.context_hash,
+            }
+        )
+        context = ActionContext(
+            obs.episode_id,
+            mission_id,
+            obs,
+            goal,
+            source_observation=source,
+            geometric_error_bound_m=world.geometric_error_bound_m,
+            motion_bound_m_s=world.motion_bound_m_s,
+        )
+        for middleware in (self.clock, self.shield, self.gate):
+            verdict = middleware.before_action(context)
+            if verdict.outcome == "ALLOW":
+                continue
+            code = verdict.reasons[0] if verdict.reasons else verdict.outcome
+            event = "safety_blocked" if verdict.middleware == self.shield.name else "action_blocked"
+            self.events.publish(
+                event,
+                {
+                    "code": code,
+                    "reasons": list(verdict.reasons),
+                    "middleware": verdict.middleware,
+                    "policy_goal": True,
+                },
+                mission_id=mission_id,
+            )
+            return self._blocked(
+                obs, code, "快环子目标未通过动作门禁", recovery=verdict.middleware == self.gate.name
+            )
+        return None
 
     @staticmethod
     def _blocked(
@@ -336,13 +397,7 @@ class ActionController:
         source = self.sensors.latest()
         if source is None:
             raise RuntimeError("尚未收到驱动观测")
-        with self._state_lock:
-            self._tokens += tokens
-            if tier == "cloud":
-                self._cloud_calls += 1
-                self.scheduler.record_cloud_call(source.sim_time_s)
-            else:
-                self._edge_calls += 1
+        self.record_model_usage(tier=tier, tokens=tokens, sim_time_s=source.sim_time_s)
         wait, _ = self.clock.advance_for_remote_call(
             _ModelWait(self, control, source),
             episode_id=source.episode_id,
@@ -366,6 +421,15 @@ class ActionController:
         )
         if wait.dropped:
             raise RuntimeError("网络故障注入已丢弃模型结果")
+
+    def record_model_usage(self, *, tier: str, tokens: int, sim_time_s: float) -> None:
+        with self._state_lock:
+            self._tokens += tokens
+            if tier == "cloud":
+                self._cloud_calls += 1
+                self.scheduler.record_cloud_call(sim_time_s)
+            else:
+                self._edge_calls += 1
 
 
 class _ModelWait:

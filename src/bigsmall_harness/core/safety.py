@@ -113,6 +113,7 @@ class StagePromotionValidator:
 
 NAMED_SAFETY_PROFILES: dict[str, SafetyLimits] = {
     "default": SafetyLimits(),
+    "strict_planning_only": SafetyLimits(policy_version="1.0.0-moveit-dry-run"),
     "libero": SafetyLimits(
         policy_version="1.0.0-libero",
         max_tcp_velocity=1.0,

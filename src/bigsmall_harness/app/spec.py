@@ -55,6 +55,19 @@ class MissionRoute(ConfigModel):
     steps: tuple[SkillStep, ...] = Field(min_length=1)
 
 
+class PolicyDefinition(ConfigModel):
+    name: str = Field(min_length=1)
+    policy_id: str | None = Field(default=None, min_length=1)
+    options: dict[str, Any] = Field(default_factory=dict)
+    fast_hz: float = Field(default=20, ge=10, le=50)
+    slow_hz: float = Field(default=1, ge=0.2, le=2)
+    max_steps: int = Field(default=100, ge=1, le=1000)
+
+    @property
+    def key(self) -> str:
+        return self.policy_id or self.name
+
+
 class AppSpec(ConfigModel):
     name: str = "具身应用工作站"
     description: str = ""
@@ -65,7 +78,7 @@ class AppSpec(ConfigModel):
     skill_file: Path | None = None
     mission_routes: tuple[MissionRoute, ...] = ()
     models: tuple[ModelProfile, ...] = ()
-    policies: tuple[dict[str, Any], ...] = ()
+    policies: tuple[PolicyDefinition, ...] = ()
     middleware: MiddlewareSpec = Field(default_factory=MiddlewareSpec)
     safety_profile: str = "default"
     stage: SimToRealStage = "simulation"

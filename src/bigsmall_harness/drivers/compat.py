@@ -341,6 +341,13 @@ class DriverBenchmarkAdapter(EnvAdapter):
                 sim_time_s=obs.sim_time_s,
                 observation=obs,
             )
+        if (
+            health.stage == "dry_run"
+            and isinstance(self._driver, EnvAdapterDriver)
+            and self._driver._can_plan_dry_run
+            and action.kind not in ("observe", "hold", "stop")
+        ):
+            return self._feedback(self._driver.send_command(action))
         if health.stage in ("dry_run", "shadow") or action.kind == "observe":
             return StepFeedback(
                 accepted=True,

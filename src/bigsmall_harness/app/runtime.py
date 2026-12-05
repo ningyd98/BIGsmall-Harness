@@ -23,9 +23,16 @@ from bigsmall_harness.app.mission import (
     MissionRecord,
     MissionResult,
 )
+from bigsmall_harness.app.policy_runtime import PolicyRuntime
 from bigsmall_harness.app.spec import AppSpec
-from bigsmall_harness.core.safety import StagePromotionValidator, get_safety_limits
+from bigsmall_harness.core.safety import (
+    HardwareUnlockToken,
+    SafetyLimits,
+    StagePromotionValidator,
+    get_safety_limits,
+)
 from bigsmall_harness.drivers import DriverRegistry, EmbodimentDriver
+from bigsmall_harness.drivers.hardware import BaseHardwareDriver
 from bigsmall_harness.icl import make_icl_tools, verify_package
 from bigsmall_harness.models import ModelGateway
 from bigsmall_harness.perception import (
@@ -81,11 +88,14 @@ class EmbodiedApp:
         driver: EmbodimentDriver | None = None,
         skills: SkillRegistry | None = None,
         source_path: Path | None = None,
+        safety_limits: SafetyLimits | None = None,
+        hardware_unlock: HardwareUnlockToken | None = None,
     ) -> None:
         self.spec = spec
         self.source_path = source_path
         self.drivers = DriverRegistry()
-        self._limits = get_safety_limits(spec.safety_profile)
+        self._limits = safety_limits or get_safety_limits(spec.safety_profile)
+        self._hardware_unlock = hardware_unlock
         config = spec.driver
         self.driver = driver or self.drivers.create(
             config.name,
@@ -111,6 +121,7 @@ class EmbodiedApp:
         self.events = EventBus(spec.session_root)
         self.sensors = SensorBus()
         self.models = ModelGateway(spec.models, emit=self._emit)
+        self._policies = PolicyRuntime(spec.policies, self.driver)
         self._edge_vision: EdgeVLMSceneNode | None = None
         self.hitl = HitlGate(self.events, timeout_s=spec.hitl.timeout_s)
         self.missions = MissionManager(self.events, self._execute_mission)
@@ -150,7 +161,13 @@ class EmbodiedApp:
                 health = self.driver.health()
                 if health.stage != self.spec.stage:
                     raise ValueError("驱动实际的发布阶段与应用声明不一致")
-                StagePromotionValidator.validate(self.spec.stage, health.clock_domain, self._limits)
+                access = StagePromotionValidator.validate(
+                    self.spec.stage, health.clock_domain, self._limits, self._hardware_unlock
+                )
+                if access.real_motion_dispatch_enabled and not isinstance(
+                    self.driver, BaseHardwareDriver
+                ):
+                    raise ValueError("真机驱动缺少统一安全契约")
                 if self.spec.stage == "simulation" and not self.driver.capabilities().is_simulated:
                     raise ValueError("simulation 只允许仿真驱动")
                 nodes: list[PerceptionNode] = [ProprioStateNode()]
@@ -178,6 +195,7 @@ class EmbodiedApp:
                     self.sensors,
                     self.events,
                     self.hitl,
+                    hardware_unlock=self._hardware_unlock,
                 )
                 self.events.publish(
                     "app_started",
@@ -204,6 +222,7 @@ class EmbodiedApp:
             self.hitl.wake()
             self.missions.stop()
             self.driver.disconnect()
+            self._policies.close()
             if self._edge_vision is not None:
                 self._edge_vision.close()
                 self._edge_vision = None
@@ -296,11 +315,29 @@ class EmbodiedApp:
         def context() -> SkillContext:
             control.checkpoint()
             obs, world = self.motion.observe(record.mission_id)
-            return SkillContext(world, obs, toolkit=self._toolkit, sandbox=self._sandbox)
+            return SkillContext(
+                world,
+                obs,
+                toolkit=self._toolkit,
+                sandbox=self._sandbox,
+                fast_policy=self._policies.default_handle(),
+            )
 
         def dispatch(
             action: ActionPayload, source: ObservationPayload, need_hitl: bool
         ) -> StepFeedback:
+            selected = action.params.get("fast_policy")
+            if action.kind == "skill" and isinstance(selected, str):
+                return self._policies.run(
+                    selected,
+                    action,
+                    source,
+                    instruction=record.instruction,
+                    motion=self.motion,
+                    control=control,
+                    requires_hitl=need_hitl,
+                    models=self.models,
+                )
             return self.motion.dispatch(action, source, control=control, requires_hitl=need_hitl)
 
         def emit(event_type: str, payload: dict[str, Any]) -> None:
@@ -399,6 +436,10 @@ class EmbodiedApp:
             "missions": [record.model_dump(mode="json") for record in self.missions.records()],
             "pending_hitl": [request.model_dump(mode="json") for request in self.hitl.pending()],
             "models": self.models.status(),
+            "policies": self.policy_status(),
             "icl": self.icl,
             "metrics": self.motion.metrics(),
         }
+
+    def policy_status(self) -> list[dict[str, Any]]:
+        return self._policies.status()

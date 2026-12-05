@@ -14,9 +14,10 @@ from bigsmall_harness.app.runtime import EmbodiedApp
 from bigsmall_harness.app.spec import AppSpec
 from bigsmall_harness.devtools.scaffold import scaffold_workstation
 from bigsmall_harness.drivers import DriverRegistry
+from bigsmall_harness.policies import MockVLAPolicyServer, PolicyRegistry, VLAHttpPolicyClient
 
 _SERVER = "http://127.0.0.1:7860"
-COMMANDS = frozenset({"init", "app", "studio", "driver", "skill"})
+COMMANDS = frozenset({"init", "app", "studio", "driver", "skill", "policy"})
 
 
 def _app_config(parser: argparse.ArgumentParser, *, required: bool = True) -> None:
@@ -90,9 +91,27 @@ def register_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
         if name == "run":
             parser.add_argument("--inputs-json", default="{}")
 
+    policies = sub.add_parser("policy", help="管理快环策略和本地测试服务").add_subparsers(
+        dest="policy_cmd", required=True
+    )
+    policies.add_parser("list", help="列出策略插件")
+    mock = policies.add_parser("serve-mock", help="启动本机 VLA 模拟服务")
+    mock.add_argument("--host", default="127.0.0.1")
+    mock.add_argument("--port", type=int, default=8766)
+    mock.add_argument("--chunk-size", type=int, default=4)
+    ping = policies.add_parser("ping", help="检查策略服务健康度")
+    ping.add_argument("url")
+    ping.add_argument("--timeout", type=float, default=1.0)
+    for parser in (mock, ping):
+        parser.add_argument(
+            "--protocol-adapter",
+            default="bigsmall_v1",
+            choices=("bigsmall_v1", "lerobot_http", "openvla_http"),
+        )
+
 
 def _print(value: Any) -> None:
-    print(json.dumps(value, ensure_ascii=False, indent=2))
+    print(json.dumps(value, ensure_ascii=False, indent=2), flush=True)
 
 
 def _load(args: argparse.Namespace) -> EmbodiedApp:
@@ -137,7 +156,36 @@ def _remote(args: argparse.Namespace) -> int:
     return 0 if response.is_success else 1
 
 
+def _policy(args: argparse.Namespace) -> int:
+    if args.policy_cmd == "list":
+        _print({"policies": PolicyRegistry().names()})
+        return 0
+    if args.policy_cmd == "ping":
+        policy = VLAHttpPolicyClient(
+            args.url, protocol_adapter=args.protocol_adapter, timeout_s=args.timeout
+        )
+        try:
+            ok = policy.health()
+            _print({"connected": ok, "url": args.url})
+            return 0 if ok else 1
+        finally:
+            policy.close()
+    server = MockVLAPolicyServer(
+        args.host, args.port, protocol_adapter=args.protocol_adapter, chunk_size=args.chunk_size
+    )
+    try:
+        _print({"url": server.url, "protocol_adapter": args.protocol_adapter})
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+    return 0
+
+
 def handle_command(args: argparse.Namespace) -> int:
+    if args.command == "policy":
+        return _policy(args)
     if args.command == "init":
         target = scaffold_workstation(args.project_dir)
         _print({"应用": str(target / "app.yaml"), "说明": str(target / "README.md")})

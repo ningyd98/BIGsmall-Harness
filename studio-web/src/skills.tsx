@@ -1,6 +1,6 @@
 import { Bot, Cloud, Cpu, FlaskConical, Layers3, RefreshCw } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { post, segment, type JsonRecord, type JsonSchema, type Mission, type SkillSpec, type StudioState } from "./api";
+import { post, segment, type JsonRecord, type JsonSchema, type Mission, type PolicyState, type SkillSpec, type StudioState } from "./api";
 import { useAction, useResource } from "./live";
 import { Empty, ErrorNotice, Feedback, formatNumber, Panel, RecordDetails, StatusBadge } from "./ui";
 
@@ -9,7 +9,8 @@ const tierLabels: Record<string, string> = { cloud: "云端", edge: "端侧", of
 
 export function Skills({ state, refresh }: { state: StudioState | null; refresh: () => void }) {
   const skills = useResource<{ skills: SkillSpec[] }>("/api/skills");
-  const policies = useResource<{ policies: (JsonRecord & { policy_id: string })[] }>("/api/policies");
+  const policies = useResource<{ policies: PolicyState[] }>("/api/policies");
+  const livePolicies = state?.policies ?? policies.data?.policies ?? [];
   const [selected, setSelected] = useState("");
   const available = skills.data?.skills ?? [];
   const skill = available.find((item) => item.name === selected) ?? available[0];
@@ -61,12 +62,23 @@ export function Skills({ state, refresh }: { state: StudioState | null; refresh:
         </Panel>
         <Panel title="快环策略" icon={Bot} aside={<button type="button" className="icon-button" aria-label="刷新策略列表" onClick={policies.reload}><RefreshCw size={15} /></button>}>
           <ErrorNotice error={policies.error} retry={policies.reload} />
-          {policies.data?.policies.length ? (
+          {livePolicies.length ? (
             <ul className="list">
-              {policies.data.policies.map((policy) => (
+              {livePolicies.map((policy) => (
                 <li className="list-row" key={policy.policy_id}>
-                  <strong>{policy.policy_id}</strong>
-                  {typeof policy.description === "string" && <p className="muted-text">{policy.description}</p>}
+                  <div className="chip-row">
+                    <strong>{policy.policy_id}</strong>
+                    <span className={`badge ${policy.connected ? "green" : "muted"}`}>
+                      {policy.connected === null ? "等待调用" : policy.connected ? "已连通" : "连接中断"}
+                    </span>
+                  </div>
+                  <dl className="definition-list">
+                    <dt>快环频率</dt><dd>{formatNumber(policy.fast_hz)} Hz</dd>
+                    <dt>慢环频率</dt><dd>{formatNumber(policy.slow_hz)} Hz</dd>
+                    <dt>快慢环切换</dt><dd>{formatNumber(policy.metrics?.switch_count, 0)} 次</dd>
+                    <dt>快环步数</dt><dd>{formatNumber(policy.metrics?.fast_steps, 0)}</dd>
+                    <dt>慢环规划</dt><dd>{formatNumber(policy.metrics?.slow_plans, 0)}</dd>
+                  </dl>
                   <RecordDetails title="策略配置与状态" value={policy} />
                 </li>
               ))}

@@ -172,7 +172,7 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
 
     @app.get("/api/policies")
     def policies() -> dict[str, Any]:
-        return {"policies": embodied_app.spec.policies}
+        return {"policies": embodied_app.policy_status()}
 
     def session_file(session_id: str) -> Path:
         root = embodied_app.spec.session_root.resolve()

@@ -74,6 +74,20 @@ export interface DriverHealth extends JsonRecord {
   last_heartbeat_s?: number | null;
 }
 
+export interface PolicyState {
+  policy_id: string;
+  name: string;
+  fast_hz: number;
+  slow_hz: number;
+  connected: boolean | null;
+  metrics: {
+    switch_count: number;
+    slow_plans: number;
+    fast_steps: number;
+    timeouts: number;
+  } | null;
+}
+
 export interface StudioState {
   app: JsonRecord & { name: string; description?: string };
   driver: JsonRecord & { driver_id: string };
@@ -83,6 +97,7 @@ export interface StudioState {
   world_state: WorldState | null;
   cameras: Camera[];
   metrics: Metrics;
+  policies?: PolicyState[];
   missions: Mission[];
   pending_hitl: HitlRequest[];
   models: {
