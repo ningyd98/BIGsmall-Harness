@@ -251,6 +251,7 @@ class HarnessEvalRunner:
         benchmark_token_env: str = "",
         adapter_kwargs: dict[str, Any] | None = None,
         repo_root: Path | None = None,
+        worker_recycle_episodes: int = 4,
     ) -> None:
         self._results_root = results_root.resolve()
         self._transport = transport
@@ -258,6 +259,7 @@ class HarnessEvalRunner:
         self._benchmark_token_env = benchmark_token_env
         self._adapter_kwargs = dict(adapter_kwargs or {})
         self._repo_root = (repo_root or default_repo_root()).resolve()
+        self._worker_recycle_episodes = max(1, worker_recycle_episodes)
 
     def _effective_transport(self, benchmark: str) -> TransportKind:
         if self._benchmark_url:
@@ -321,7 +323,10 @@ class HarnessEvalRunner:
             if prev_cases_dir.is_dir():
                 for res_file in prev_cases_dir.glob("*/result.json"):
                     rec = EpisodeResultV1.model_validate_json(res_file.read_text(encoding="utf-8"))
-                    if rec.status == "COMPLETED" or rec.physical_success:
+                    if (
+                        rec.status in {"COMPLETED", "FAILED", "SAFE_STOPPED"}
+                        or rec.physical_success
+                    ):
                         reusable[rec.case_id] = rec
 
         planned: list[PlannedCase] = []
@@ -399,7 +404,10 @@ class HarnessEvalRunner:
         results: list[EpisodeResultV1] = []
         total_n = len(planned)
 
+        import shutil
+
         client, host = self._open_client(benchmark)
+        executed_on_worker = 0
         try:
             manifest = client.manifest()
             manifest_sha = manifest.canonical_sha256()
@@ -407,16 +415,16 @@ class HarnessEvalRunner:
                 case_dir = cases_dir / item.case_id
                 case_dir.mkdir(parents=True, exist_ok=True)
                 if item.reused_from_run:
-                    prev_file = (
-                        self._results_root
-                        / item.reused_from_run
-                        / "cases"
-                        / item.case_id
-                        / "result.json"
+                    prev_case_dir = (
+                        self._results_root / item.reused_from_run / "cases" / item.case_id
                     )
+                    prev_file = prev_case_dir / "result.json"
                     reused_rec = EpisodeResultV1.model_validate_json(
                         prev_file.read_text(encoding="utf-8")
                     )
+                    prev_trace = prev_case_dir / "trace"
+                    if prev_trace.is_dir():
+                        shutil.copytree(prev_trace, case_dir / "trace", dirs_exist_ok=True)
                     (case_dir / "reused_from.json").write_text(
                         json.dumps(
                             {"source_run": item.reused_from_run, "source_file": str(prev_file)},
@@ -429,7 +437,19 @@ class HarnessEvalRunner:
                         reused_rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
                     )
                     results.append(reused_rec)
+                    print(
+                        f"[{idx}/{total_n}] {item.case_id} REUSED from {item.reused_from_run} "
+                        f"status={reused_rec.status}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     continue
+
+                if host is not None and executed_on_worker >= self._worker_recycle_episodes:
+                    client.close()
+                    host.close()
+                    client, host = self._open_client(benchmark)
+                    executed_on_worker = 0
 
                 preset = preset_map[item.agent_id]
                 icl_text = ""
@@ -473,6 +493,7 @@ class HarnessEvalRunner:
                         provenance=provenance,
                         trace_dir=case_dir / "trace",
                     )
+                    executed_on_worker += 1
                 except Exception as exc:  # noqa: BLE001
                     rec = EpisodeResultV1(
                         run_id=run_id,
@@ -488,6 +509,11 @@ class HarnessEvalRunner:
                         failure_reason=f"RUNNER_EXCEPTION:{type(exc).__name__}:{exc}",
                         provenance=provenance,
                     )
+                    if host is not None:
+                        client.close()
+                        host.close()
+                        client, host = self._open_client(benchmark)
+                        executed_on_worker = 0
                 (case_dir / "result.json").write_text(
                     rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
                 )

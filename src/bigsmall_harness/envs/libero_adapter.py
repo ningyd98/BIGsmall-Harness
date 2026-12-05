@@ -617,3 +617,6 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                 self._env.close()
             finally:
                 self._env = None
+                import gc
+
+                gc.collect()
