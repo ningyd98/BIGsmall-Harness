@@ -29,6 +29,9 @@ models:
     base_url_env: BIGSMALL_OLLAMA_BASE_URL
     model: qwen3-vl-research:8b-instruct-q8_0
     model_env: BIGSMALL_OLLAMA_MODEL
+    supports_vision: true
+    disable_thinking: true
+    json_mode: true
     timeout_s: 30
     max_latency_ms: 30000
 mission_routes:

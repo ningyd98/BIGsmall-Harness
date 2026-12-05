@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 from bigsmall_harness.app.events import StudioEvent, read_session_events
 from bigsmall_harness.app.hitl import HitlDecision, HitlRequest
 from bigsmall_harness.app.mission import MissionControl, MissionRecord
-from bigsmall_harness.app.runtime import EmbodiedApp
+from bigsmall_harness.app.runtime import EmbodiedApp, MissionPlan
 from bigsmall_harness.app.spec import AppSpec, DriverSpec
 from bigsmall_harness.devtools.env_manager import default_repo_root
 from bigsmall_harness.schemas import ActionPayload
@@ -184,6 +184,7 @@ def _safe_spec(logged: AppSpec, trusted: AppSpec, output_root: Path) -> AppSpec:
             "skill_file": trusted.skill_file,
             "icl_package_dir": trusted.icl_package_dir,
             "models": (),
+            "planning_mode": "routes_only",
             "policies": (),
             "perception": logged.perception.model_copy(update={"edge_scene_profile": None}),
             "hitl": logged.hitl.model_copy(
@@ -275,10 +276,14 @@ class _ReplayApp(EmbodiedApp):
 
     recorded_plan: tuple[SkillStep, ...] | None = None
 
-    def _plan(self, record: MissionRecord, control: MissionControl) -> tuple[SkillStep, ...]:
-        if self.recorded_plan is not None:
-            return self.recorded_plan
-        return super()._plan(record, control)
+    def _plan(self, record: MissionRecord, control: MissionControl) -> MissionPlan:
+        if self.recorded_plan is None:
+            raise ValueError("原任务未生成可复现的技能计划")
+        return MissionPlan(
+            self.recorded_plan,
+            "route_fallback",
+            reasoning_summary="使用源会话已记录的技能计划。",
+        )
 
 
 def _same_action(original: ActionPayload, current: ActionPayload) -> bool:

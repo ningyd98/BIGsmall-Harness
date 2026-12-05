@@ -26,6 +26,7 @@ from bigsmall_harness.middleware import (
     SafetyShieldMiddleware,
     WorldClockMiddleware,
 )
+from bigsmall_harness.models import ModelUnavailableError
 from bigsmall_harness.perception import PerceptionPipeline, SensorBus, WorldState
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload, StepFeedback
 
@@ -430,7 +431,7 @@ class ActionController:
             mission_id=control.mission_id,
         )
         if wait.dropped:
-            raise RuntimeError("网络故障注入已丢弃模型结果")
+            raise ModelUnavailableError("网络扰动丢弃了模型结果")
 
     def record_model_usage(self, *, tier: str, tokens: int, sim_time_s: float) -> None:
         with self._state_lock:
