@@ -34,8 +34,9 @@ def build_observation(
     wall_time_s: float,
     context_hash: str,
     instruction: str,
+    camera_ids: list[str] | None = None,
 ) -> ObservationPayload:
-    camera_ids = list(runtime.built.cam_names)
+    camera_ids = list(camera_ids) if camera_ids is not None else list(runtime.built.cam_names)
     cameras: list[CameraFramePayload] = [
         runtime.camera_payload(camera_id) for camera_id in camera_ids
     ]

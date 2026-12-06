@@ -225,6 +225,12 @@ class ExperimentRunner:
                 if shutil.disk_usage(self.repo_root).free / 1e9 < budget.min_disk_gb:
                     paused_reason = "DISK_BELOW_30GB"
                     break
+                adapter.configure_for_agent(
+                    camera_policy=preset.camera_policy,
+                    moka_overlay=preset.moka_overlay,
+                    dynamic_servo=preset.dynamic_servo,
+                    safety_shield=preset.enable_safety_shield,
+                )
                 agent = EmbodiedAgent(
                     planner=_build_planner(preset),
                     pipeline=_build_pipeline(preset, seed=seed),
@@ -235,6 +241,8 @@ class ExperimentRunner:
                         max_summary_chars=preset.max_summary_chars,
                         compression_enabled=preset.compression_enabled,
                         enable_edge_feedback=preset.enable_edge_feedback,
+                        replan_on_failure=preset.replan_on_failure,
+                        local_recovery_enabled=preset.enable_recovery,
                     ),
                 )
                 before = sample_telemetry()

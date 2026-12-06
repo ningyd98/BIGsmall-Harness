@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 from typing import Any
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
@@ -79,6 +80,10 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._scene_generation = 0
         self._instruction = ""
         self._abstained = False
+        self._camera_policy = "all"
+        self._moka_overlay = True
+        self._dynamic_servo = False
+        self._safety_shield = True
 
     def _ood_for_seed(self, seed: int) -> OODConfig:
         if "OOD-4" in self._ood.dimensions():
@@ -131,6 +136,19 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             tasks=tuple(tasks),
         )
 
+    def configure_for_agent(
+        self,
+        *,
+        camera_policy: str = "all",
+        moka_overlay: bool = True,
+        dynamic_servo: bool = False,
+        safety_shield: bool = True,
+    ) -> None:
+        self._camera_policy = camera_policy
+        self._moka_overlay = moka_overlay
+        self._dynamic_servo = dynamic_servo
+        self._safety_shield = safety_shield
+
     def start_episode(self, *, task_id: str, seed: int, episode_id: str) -> ObservationPayload:
         if task_id not in _SCENE_TASK_IDS:
             raise KeyError(f"unknown generalized scene {task_id!r}")
@@ -155,10 +173,19 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         )
         self._perception.reset()
         if task_id.startswith("S-D"):
-            self._suite = DualArmSceneSuite(self._runtime, seed=self._seed)
+            self._suite = DualArmSceneSuite(
+                self._runtime,
+                seed=self._seed,
+                safety_shield_enabled=self._safety_shield,
+            )
             self._suite.observe_callback = self._refresh_online_frame
         else:
-            self._suite = SingleArmSceneSuite(self._runtime, seed=self._seed)
+            self._suite = SingleArmSceneSuite(
+                self._runtime,
+                seed=self._seed,
+                dynamic_servo_enabled=self._dynamic_servo,
+                safety_shield_enabled=self._safety_shield,
+            )
             self._suite.observe_callback = self._refresh_online_frame
         self._instruction = built.spec.instruction
         self._context_hash = stable_context_hash(task_id, self._seed, episode_id)
@@ -171,6 +198,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
     def observe(self) -> ObservationPayload:
         if self._runtime is None:
             raise RuntimeError("episode not started")
+        allowed = ["overhead_rgbd"] if self._camera_policy == "single_view" else None
         observation = build_observation(
             self._runtime,
             self._perception,
@@ -180,26 +208,38 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             wall_time_s=time.monotonic() - self._wall_t0,
             context_hash=self._context_hash,
             instruction=self._instruction,
+            camera_ids=allowed,
         )
+        if not self._moka_overlay:
+            metadata = dict(observation.metadata)
+            metadata.pop("moka_overlay", None)
+            metadata.pop("moka_global_ids", None)
+            observation = observation.model_copy(update={"metadata": metadata})
         if self._suite is not None:
             self._suite.online_frame = self._perception.last_frame
             if isinstance(self._suite, DualArmSceneSuite):
                 self._suite.moka_ids = tuple(
                     int(value) for value in observation.metadata.get("moka_global_ids", [])
                 )
+                markers = observation.metadata.get("moka_markers", {})
+                self._suite.moka_reprojection_px = max(
+                    (float(item.get("reprojection_error_px", 0.0)) for item in markers.values()),
+                    default=0.0,
+                )
         return observation
 
     def hold(self, duration_s: float) -> StepFeedback:
         if self._runtime is None:
             raise RuntimeError("episode not started")
-        self._runtime.wait(max(0.0, float(duration_s)))
+        before_steps = self._runtime.mj_step_count
+        self._runtime.hold(max(0.0, float(duration_s)))
         self._step_index += 1
         observation = self.observe()
         return StepFeedback(
             accepted=True,
             done=False,
             message=f"held {duration_s:.3f}s",
-            physics_steps=int(round(duration_s / float(self._runtime.model.opt.timestep))),
+            physics_steps=int(self._runtime.mj_step_count - before_steps),
             sim_time_s=observation.sim_time_s,
             observation=observation,
         )
@@ -233,6 +273,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                 details={"abstained": True},
             )
         self._suite.online_frame = self._perception.last_frame
+        before_steps = self._runtime.mj_step_count
         if str(action.skill_name or "").upper() == "REINSTRUCT" and isinstance(
             action.params.get("instruction"), str
         ):
@@ -276,7 +317,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             done=done,
             error_code=error_code,
             message=message,
-            physics_steps=0,
+            physics_steps=int(self._runtime.mj_step_count - before_steps),
             sim_time_s=observation.sim_time_s,
             safety_violation=safety,
             observation=observation,
@@ -286,7 +327,14 @@ class GeneralizedMujocoAdapter(EnvAdapter):
     def evaluate_offline(self) -> OfflineEvaluation:
         if self._suite is None:
             raise RuntimeError("episode not started")
-        return self._suite.evaluate()
+        evaluation = self._suite.evaluate()
+        telemetry = self._runtime.telemetry() if self._runtime is not None else {}
+        native = {
+            **evaluation.native_metrics,
+            **telemetry,
+            "physics_steps": int(telemetry.get("mj_step_count", 0)),
+        }
+        return replace(evaluation, native_metrics=native)
 
     def query(self, name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}

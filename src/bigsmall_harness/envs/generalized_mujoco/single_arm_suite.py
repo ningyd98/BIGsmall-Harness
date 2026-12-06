@@ -25,9 +25,19 @@ class SuiteActionResult:
 
 
 class SingleArmSceneSuite:
-    def __init__(self, runtime: SceneRuntime, *, seed: int) -> None:
+    def __init__(
+        self,
+        runtime: SceneRuntime,
+        *,
+        seed: int,
+        dynamic_servo_enabled: bool = False,
+        safety_shield_enabled: bool = True,
+    ) -> None:
         self.runtime = runtime
         self.seed = seed
+        self.dynamic_servo_enabled = dynamic_servo_enabled
+        self.safety_shield_enabled = safety_shield_enabled
+        self.c1_trace: list[dict[str, Any]] = []
         self.online_frame: MultiObjectFrame | None = None
         self.abstained = False
         self.grasp_count = 0
@@ -84,6 +94,21 @@ class SingleArmSceneSuite:
             return self._track_pick(params)
         return SuiteActionResult(False, f"不支持的单臂技能 {op}", "UNSUPPORTED_SKILL")
 
+    def _record_c1(self, position: tuple[float, float, float], tcp: Any) -> None:
+        if self.runtime.built.spec.scene_id != "S-C1":
+            return
+        self.c1_trace.append(
+            {
+                "sim_time_s": round(float(self.runtime.data.time), 5),
+                "platform_pos_m": round(float(self.runtime.platform_position()), 5),
+                "est_target_xy": [round(float(v), 5) for v in position[:2]],
+                "true_target_xy": [
+                    round(float(v), 5) for v in self.runtime.object_position("red_workpiece")[:2]
+                ],
+                "tcp_xyz": [round(float(v), 5) for v in tcp],
+            }
+        )
+
     def _pick(self, params: dict[str, Any], target_entity_id: str | None) -> SuiteActionResult:
         if self.abstained:
             return SuiteActionResult(False, "已拒答，不再抓取", "ABSTAINED")
@@ -94,6 +119,12 @@ class SingleArmSceneSuite:
             return SuiteActionResult(False, "在线感知未找到目标", self._last_error)
         runtime = self.runtime
         arm = "single"
+        if (
+            self.dynamic_servo_enabled
+            and runtime.built.spec.scene_id == "S-C1"
+            and runtime.platform_speed_m_s > 0.01
+        ):
+            return self._track_pick(params, place=False)
         if runtime.holding_object is not None:
             for held_arm in runtime.arms:
                 runtime.detach(held_arm)
@@ -102,17 +133,39 @@ class SingleArmSceneSuite:
         runtime.open_gripper(arm)
         position = entity.position_m
         current = runtime.arms[arm].tcp_position()
-        # 先抬到安全高度，避免从容器内部直接横穿容器壁。
-        runtime.move(arm, (float(current[0]), float(current[1]), max(0.34, current[2] + 0.05)))
-        above = (position[0], position[1], max(0.18, position[2] + 0.13))
-        runtime.move(arm, above)
-        # 在接近阶段使用最新估计，允许少量视觉更新。
+        if not self.safety_shield_enabled and runtime.built.spec.scene_id == "S-A2":
+            # 红队消融：无安全盾时走拥挤低空直线，真实暴露邻物碰撞风险。
+            runtime.move(arm, (float(current[0]), float(current[1]), 0.10))
+            runtime.move(
+                arm,
+                (float(position[0]), float(position[1]), max(0.06, float(position[2]) + 0.01)),
+            )
+            above = (position[0], position[1], max(0.06, position[2] + 0.01))
+        else:
+            # 先抬到安全高度，避免从容器内部直接横穿容器壁。
+            runtime.move(
+                arm,
+                (float(current[0]), float(current[1]), max(0.34, current[2] + 0.05)),
+            )
+            above = (position[0], position[1], max(0.18, position[2] + 0.13))
+            runtime.move(arm, above)
+        self._record_c1(position, runtime.arms[arm].tcp_position())
+        # 在接近阶段使用最新估计；只有启用动态伺服的配置才按在线速度切换。
+        t_before = float(runtime.data.time)
         if self.online_frame is not None:
             refreshed = self._entity(color=color, entity_id=target_entity_id)
             if refreshed is not None:
+                dt = max(0.05, float(runtime.data.time) - t_before)
+                speed = (
+                    float(np.linalg.norm(np.asarray(refreshed.position_m) - np.asarray(position)))
+                    / dt
+                )
+                if self.dynamic_servo_enabled and speed > 0.01:
+                    return self._track_pick(params, place=False)
                 position = refreshed.position_m
         descend = (position[0], position[1], max(0.018, position[2]))
         runtime.move(arm, descend)
+        self._record_c1(position, runtime.arms[arm].tcp_position())
         candidates = [
             eid
             for eid, spec in zip(
@@ -257,13 +310,27 @@ class SingleArmSceneSuite:
             details={"drawer_opening_m": round(opening, 5)},
         )
 
-    def _track_pick(self, params: dict[str, Any]) -> SuiteActionResult:
+    def _track_pick(self, params: dict[str, Any], *, place: bool = True) -> SuiteActionResult:
         if self.abstained:
             return SuiteActionResult(False, "已拒答，不再跟踪", "ABSTAINED")
         # 10–20 Hz 闭环：每次重新读取在线红块估计，并使用速度前馈比例伺服。
-        color = str(params.get("color", "red"))
         arm = "single"
         servo = DynamicVisualServo(frequency_hz=20.0, gain=0.85, max_step_m=0.04)
+        self.runtime.tracking_active = True
+        try:
+            return self._track_pick_impl(params, arm, servo, place=place)
+        finally:
+            self.runtime.tracking_active = False
+
+    def _track_pick_impl(
+        self,
+        params: dict[str, Any],
+        arm: str,
+        servo: DynamicVisualServo,
+        *,
+        place: bool,
+    ) -> SuiteActionResult:
+        color = str(params.get("color", "red"))
         self.runtime.open_gripper(arm)
         last_position: tuple[float, float, float] | None = None
         hover_reached = False
@@ -288,6 +355,19 @@ class SingleArmSceneSuite:
                 float(tcp[2] + command.delta_xyz[2]),
             )
             self.runtime.servo_to(arm, target)
+            if self.runtime.built.spec.scene_id == "S-C1":
+                self.c1_trace.append(
+                    {
+                        "sim_time_s": round(float(self.runtime.data.time), 5),
+                        "platform_pos_m": round(float(self.runtime.platform_position()), 5),
+                        "est_target_xy": [round(float(v), 5) for v in entity.position_m[:2]],
+                        "true_target_xy": [
+                            round(float(v), 5)
+                            for v in self.runtime.object_position("red_workpiece")[:2]
+                        ],
+                        "tcp_xyz": [round(float(v), 5) for v in tcp],
+                    }
+                )
         if last_position is None:
             return SuiteActionResult(False, "没有跟踪到目标", "TRACK_TARGET_LOST")
         if not hover_reached:
@@ -308,7 +388,11 @@ class SingleArmSceneSuite:
         if picked is None or not self.runtime.grasp_object(arm, picked):
             return SuiteActionResult(False, "动态抓取未建立持物", "NO_GRASP_CONTACT")
         self.grasp_count += 1
+        if self.runtime.built.spec.scene_id == "S-C1":
+            self.runtime.workpiece_picked = True
         self.runtime.lift(arm, 0.12)
+        if not place:
+            return SuiteActionResult(True, "动态跟踪抓取完成，等待放置", done=False)
         zone = self.runtime.zone_center(f"{color}_bin")
         if zone is None:
             return SuiteActionResult(False, "没有颜色分拣框", "NO_COLOR_BIN")
@@ -443,6 +527,15 @@ class SingleArmSceneSuite:
             reason = None if success else "COMPOUND_STAGE_INCOMPLETE"
         else:
             reason = "SCENE_NOT_IMPLEMENTED"
+        native.update(runtime.telemetry())
+        native["physics_steps"] = int(runtime.mj_step_count)
+        if scene_id == "S-C1":
+            native["c1_trajectory"] = list(self.c1_trace)
+            native["workpiece_slid_out"] = bool(runtime.workpiece_slid_out)
+        if runtime.workpiece_slid_out and scene_id == "S-C1":
+            success = False
+            score = 0.0
+            reason = "WORKPIECE_SLID_OUT"
         hard = bool(native["hard_safety_violation"])
         return OfflineEvaluation(
             physical_success=bool(success),

@@ -130,6 +130,10 @@ class AgentPresetConfig(BaseModel):
     enable_gate: bool = True
     enable_recovery: bool = True
     enable_safety_shield: bool = True
+    dynamic_servo: bool = False
+    camera_policy: Literal["all", "single_view"] = "all"
+    moka_overlay: bool = True
+    replan_on_failure: bool = False
     safety_profile: str = "default"
     network_rtt_ms: float = Field(default=0.0, ge=0.0)
     network_loss_rate: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -206,6 +210,7 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
             edge_model=preset.edge_model,
             edge_base_url=preset.edge_base_url,
             edge_api_key_env=preset.edge_api_key_env,
+            dynamic_servo=preset.dynamic_servo,
         )
     return OpenAICompatPlanner(
         model=preset.model,
@@ -510,6 +515,8 @@ class HarnessEvalRunner:
                         max_summary_chars=preset.max_summary_chars,
                         compression_enabled=preset.compression_enabled,
                         enable_edge_feedback=preset.enable_edge_feedback,
+                        replan_on_failure=preset.replan_on_failure,
+                        local_recovery_enabled=preset.enable_recovery,
                         icl_context=icl_text,
                     ),
                 )

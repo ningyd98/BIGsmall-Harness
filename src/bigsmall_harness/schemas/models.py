@@ -281,6 +281,14 @@ class EpisodeResultV1(BaseModel):
     gate_rejections: int = Field(default=0, ge=0)
     local_recoveries: int = Field(default=0, ge=0)
     provider_version: str | None = None
+    planner_source: str | None = None
+    images_sent_count: int = Field(default=0, ge=0)
+    moka_overlay_applied: bool = False
+    camera_ids_used: list[str] = Field(default_factory=list)
+    mj_step_count: int = Field(default=0, ge=0)
+    hold_steps: int = Field(default=0, ge=0)
+    render_frames: int = Field(default=0, ge=0)
+    min_clearance_m: float | None = Field(default=None, allow_inf_nan=True)
     estimated_cost_usd: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     eval_rate_tok_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     peak_vram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)

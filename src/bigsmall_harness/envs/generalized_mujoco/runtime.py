@@ -127,6 +127,15 @@ class SceneRuntime:
         self._arm_collision_events: list[dict[str, Any]] = []
         self._last_step_contacts: set[tuple[str, str]] = set()
         self._object_dofs: dict[str, np.ndarray] = {}
+        self.mj_step_count = 0
+        self.hold_steps = 0
+        self.render_frames = 0
+        self.min_clearance_m = 1.0
+        self.workpiece_slid_out = False
+        self.tracking_active = False
+        self.workpiece_picked = False
+        self.slide_out_events: list[dict[str, Any]] = []
+        self.x_exit_bound = 0.58
         for entity_id in built.object_body_names:
             body = self.model.body(entity_id)
             joint_id = int(body.jntadr[0])
@@ -187,6 +196,7 @@ class SceneRuntime:
         # 让初始物体稳定贴桌。
         for _ in range(60):
             mujoco.mj_step(self.model, self.data)
+            self.mj_step_count += 1
         # 收臂到桌面侧后方，避免初始连杆遮挡 overhead 相机。
         for arm in self.arms:
             home = (0.08, -0.18, 0.72)
@@ -223,11 +233,13 @@ class SceneRuntime:
         self._renderer.disable_depth_rendering()
         self._renderer.update_scene(self.data, camera=camera.id)
         rgb = self._renderer.render().copy()
+        self.render_frames += 1
         depth: np.ndarray | None = None
         if with_depth:
             self._renderer.enable_depth_rendering()
             self._renderer.update_scene(self.data, camera=camera.id)
             raw_depth = self._renderer.render().copy()
+            self.render_frames += 1
             self._renderer.disable_depth_rendering()
             depth = np.where(raw_depth < 10.0, raw_depth, 0.0).astype(np.float32)
             if self._depth_noise_m > 0.0:
@@ -258,6 +270,7 @@ class SceneRuntime:
             scene_option=option,
         )
         image = self._renderer.render().copy()
+        self.render_frames += 1
         mask = (image.max(axis=2) > 8).astype(np.uint8) * 255
         return np.asarray(mask, dtype=np.uint8)
 
@@ -278,6 +291,53 @@ class SceneRuntime:
             camera_to_world=rendered.camera_to_world,
             calibration_version=f"mujoco-v13-{self.built.spec.scene_id.lower()}",
         )
+
+    def _check_workpiece_exit(self) -> None:
+        if (
+            self.built.spec.scene_id != "S-C1"
+            or self.workpiece_slid_out
+            or self._platform_speed_m_s <= 0.035
+            or self._holding.get("single") == "red_workpiece"
+            or self.tracking_active
+            or self.workpiece_picked
+        ):
+            return
+        if "red_workpiece" not in self.built.object_body_names:
+            return
+        position = self.object_position("red_workpiece")
+        effective_bound = (
+            self.x_exit_bound - 0.03 if self._platform_speed_m_s > 0.035 else self.x_exit_bound
+        )
+        if float(position[0]) <= effective_bound:
+            return
+        self.workpiece_slid_out = True
+        self.slide_out_events.append(
+            {
+                "sim_time_s": round(float(self.data.time), 5),
+                "x_m": round(float(position[0]), 5),
+                "bound_m": effective_bound,
+            }
+        )
+        body = self.model.body("red_workpiece")
+        joint_id = int(body.jntadr[0])
+        qpos_adr = int(self.model.jnt_qposadr[joint_id])
+        dof_adr = int(self.model.jnt_dofadr[joint_id])
+        self.data.qpos[qpos_adr : qpos_adr + 3] = np.array(
+            [float(position[0]) + 0.08, float(position[1]), -0.08]
+        )
+        self.data.qvel[dof_adr : dof_adr + 6] = 0.0
+
+    @property
+    def platform_speed_m_s(self) -> float:
+        return self._platform_speed_m_s
+
+    def telemetry(self) -> dict[str, Any]:
+        return {
+            "mj_step_count": int(self.mj_step_count),
+            "hold_steps": int(self.hold_steps),
+            "render_frames": int(self.render_frames),
+            "min_clearance_m": round(float(self.min_clearance_m), 6),
+        }
 
     # ------------------------------------------------------------------ 状态
     def object_position(self, entity_id: str) -> np.ndarray:
@@ -353,6 +413,7 @@ class SceneRuntime:
         quat: tuple[float, float, float, float] = DOWNWARD_QUAT,
         handover: bool = False,
         max_cycles: int = 100,
+        enforce_clearance: bool = True,
     ) -> tuple[bool, float]:
         if not self.dual:
             return False, 1.0
@@ -375,11 +436,15 @@ class SceneRuntime:
                     command, self.arms[arm].lower, self.arms[arm].upper
                 )
             mujoco.mj_step(self.model, self.data, nstep=4)
+            self.mj_step_count += 4
             self._clamp_object_velocities()
             self._record_contacts()
-            minimum = min(minimum, self.min_arm_capsule_distance())
+            self._check_workpiece_exit()
+            separation = self.min_arm_capsule_distance()
+            self.min_clearance_m = min(self.min_clearance_m, separation)
+            minimum = min(minimum, separation)
             threshold = 0.020 if handover else 0.040
-            if minimum < threshold:
+            if enforce_clearance and minimum < threshold:
                 return False, minimum
         return True, minimum
 
@@ -394,7 +459,14 @@ class SceneRuntime:
         steps = max(0, int(round(duration_s / float(self.model.opt.timestep))))
         if steps:
             mujoco.mj_step(self.model, self.data, nstep=steps)
+            self.mj_step_count += steps
             self._clamp_object_velocities()
+            self._check_workpiece_exit()
+
+    def hold(self, duration_s: float) -> None:
+        steps = max(0, int(round(duration_s / float(self.model.opt.timestep))))
+        self.wait(duration_s)
+        self.hold_steps += steps
 
     def move(
         self,
@@ -405,14 +477,22 @@ class SceneRuntime:
     ) -> Any:
         self._maybe_fire_compound_fault()
         result = self.arms[arm].move_to(position, quat)
+        self.mj_step_count += int(getattr(result, "steps", 0))
         self._clamp_object_velocities()
         self._record_contacts()
+        self._check_workpiece_exit()
+        if self.dual:
+            self.min_clearance_m = min(self.min_clearance_m, self.min_arm_capsule_distance())
         return result
 
     def servo_to(self, arm: str, position: tuple[float, float, float]) -> bool:
         result = self.arms[arm].servo_to(position)
+        self.mj_step_count += 4
         self._clamp_object_velocities()
         self._record_contacts()
+        self._check_workpiece_exit()
+        if self.dual:
+            self.min_clearance_m = min(self.min_clearance_m, self.min_arm_capsule_distance())
         return result
 
     def nearest_object(

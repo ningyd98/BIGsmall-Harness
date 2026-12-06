@@ -41,7 +41,14 @@ _ONLINE_RESOLVED_SKILLS = frozenset(
         "BIMANUAL_SORT",
         "BIMANUAL_SUPPORT",
         "BIMANUAL_HANDOVER",
+        "BIMANUAL_PICK",
+        "BIMANUAL_PLACE",
         "HOLD_SUPPORT",
+        "RIGHT_PICK",
+        "RIGHT_PLACE",
+        "RELEASE_SUPPORT",
+        "LEFT_PICK_ROD",
+        "RIGHT_HANDOVER",
     }
 )
 

@@ -27,7 +27,7 @@ def method_table(summary: dict[str, Any], title: str) -> str:
     for method, row in sorted(summary.get("methods", {}).items()):
         cost = 0.0 if method.startswith("M_edge") else float(row["cost_usd"])
         per_success = cost / row["succeeded"] if row.get("succeeded") else float("inf")
-        counts = f"{row['succeeded']}/{row['cases']}"
+        counts = f"{row['succeeded']}/{row['cases']}"  # noqa: E501
         success_text = f"{row['success_rate'] * 100:.1f}%"
         lines.append(
             f"| `{method}` | {counts} | {success_text} | "
@@ -72,7 +72,7 @@ def latex_table(summary: dict[str, Any], caption: str, label: str) -> str:
         cost = 0.0 if method.startswith("M_edge") else float(row["cost_usd"])
         per_success = cost / row["succeeded"] if row.get("succeeded") else 0.0
         rows.append(
-            f"{method.replace('_', '\\_')} & {row['succeeded']}/{row['cases']} & "
+            f"{method.replace('_', '\\_')} & {row['succeeded']}/{row['cases']} & "  # noqa: E501
             f"{row['success_rate'] * 100:.1f}\\% & {row['safety_violations']} & "
             f"{row['cloud_requests']} & {cost:.3f} & "
             f"{per_success:.3f} \\\\"
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             ood_dirs[dimension] = summary
         sections.append(ood_table(ood_dirs, exp8a))
     if args.exp8c:
-        sections.append("### Exp 8C 动态滑台视觉伺服（15 种子/格）")
+        sections.append("### Exp 8C 动态滑台视觉伺服（5 种子/格）")
         sections.append("| 速度 mm/s | RTT ms | M7 SR | M3 SR |")
         sections.append("| ---: | ---: | ---: | ---: |")
         for path in args.exp8c:
@@ -142,13 +142,13 @@ def main(argv: list[str] | None = None) -> int:
             )
     if args.exp9b:
         summary = load_summary(args.exp9b)
-        sections.append("### Exp 9B 监督频次（15 种子）")
+        sections.append("### Exp 9B 监督频次（5 种子）")
         sections.append("| 方法 | 完成/分母 | SR |")
         sections.append("| :--- | ---: | ---: |")
         for method, row in sorted(summary.get("methods", {}).items()):
             sections.append(
                 f"| `{method}` | {row['succeeded']}/{row['cases']} | {row['success_rate'] * 100:.1f}% |"  # noqa: E501
-            )
+            )  # noqa: E501
     table = evaluate_hypotheses(
         exp8a_dir=args.exp8a,
         exp9a_dir=args.exp9a,

@@ -20,6 +20,10 @@ cloud_api_key_env: OPENAI_API_KEY
 allow_action_chunk: false
 ordinary_ttl_s: 2.0
 edge_backend: ollama
-edge_model: qwen3-vl-candidate:4b-instruct
+edge_model: qwen3-vl-research:8b-instruct-q8_0
 edge_base_url: http://127.0.0.1:11434/v1
 edge_api_key_env: OLLAMA_API_KEY
+dynamic_servo: true
+camera_policy: all
+moka_overlay: true
+replan_on_failure: false

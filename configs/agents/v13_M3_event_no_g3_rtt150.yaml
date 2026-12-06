@@ -19,3 +19,7 @@ cloud_base_url: https://api.openai.com/v1
 cloud_api_key_env: OPENAI_API_KEY
 allow_action_chunk: false
 ordinary_ttl_s: 2.0
+dynamic_servo: false
+camera_policy: all
+moka_overlay: true
+replan_on_failure: false

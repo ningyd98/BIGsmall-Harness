@@ -20,3 +20,7 @@ cloud_api_key_env: OPENAI_API_KEY
 allow_action_chunk: false
 cloud_period_s: 5.0
 ordinary_ttl_s: 2.0
+dynamic_servo: true
+camera_policy: all
+moka_overlay: true
+replan_on_failure: false
