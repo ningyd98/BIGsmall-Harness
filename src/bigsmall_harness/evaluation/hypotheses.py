@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +122,159 @@ def sign_test(differences: list[float]) -> float:
     if positive + negative == 0:
         return 1.0
     return _binom_two_sided(min(positive, negative), positive + negative)
+
+
+def strict_success(row: dict[str, Any]) -> bool:
+    """物理成功且无 MTL soft violation、无硬安全违例。"""
+    native = row.get("native_metrics") or {}
+    return (
+        bool(row.get("physical_success"))
+        and not bool(native.get("mtl_soft_violation"))
+        and not bool(row.get("safety_violation"))
+    )
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    lower = int(math.floor(position))
+    upper = int(math.ceil(position))
+    if lower == upper:
+        return float(ordered[lower])
+    weight = position - lower
+    return float(ordered[lower] * (1.0 - weight) + ordered[upper] * weight)
+
+
+def paired_bootstrap_ci(
+    differences: list[float],
+    *,
+    strata: list[str] | None = None,
+    n_boot: int = 5000,
+    seed: int = 20261207,
+) -> tuple[float, float]:
+    """按层配对 bootstrap，返回差值均值的 95% CI。"""
+    if not differences:
+        return 0.0, 0.0
+    if strata is None or len(strata) != len(differences):
+        strata = ["all"] * len(differences)
+    groups: dict[str, list[float]] = {}
+    for stratum, value in zip(strata, differences, strict=True):
+        groups.setdefault(stratum, []).append(float(value))
+    rng = random.Random(seed)
+    samples: list[float] = []
+    for _ in range(n_boot):
+        drawn: list[float] = []
+        for values in groups.values():
+            drawn.extend(values[rng.randrange(len(values))] for _ in range(len(values)))
+        samples.append(sum(drawn) / len(drawn))
+    return _percentile(samples, 0.025), _percentile(samples, 0.975)
+
+
+def paired_bootstrap_relative_ci(
+    control: list[float],
+    treatment: list[float],
+    *,
+    n_boot: int = 5000,
+    seed: int = 20261207,
+) -> tuple[float, float]:
+    """配对 bootstrap 的相对降幅 CI：(control-treatment)/control。"""
+    if not control or len(control) != len(treatment):
+        return 0.0, 0.0
+    rng = random.Random(seed)
+    samples: list[float] = []
+    for _ in range(n_boot):
+        indices = [rng.randrange(len(control)) for _ in range(len(control))]
+        c = sum(control[index] for index in indices) / len(indices)
+        t = sum(treatment[index] for index in indices) / len(indices)
+        samples.append(1.0 - t / c if c else 0.0)
+    return _percentile(samples, 0.025), _percentile(samples, 0.975)
+
+
+def sign_flip_permutation_p(
+    differences: list[float], *, n_perm: int = 10000, seed: int = 20261207
+) -> float:
+    """配对符号翻转置换检验，双侧 p。"""
+    if not differences:
+        return 1.0
+    observed = abs(sum(differences) / len(differences))
+    rng = random.Random(seed)
+    count = 0
+    for _ in range(n_perm):
+        shuffled = sum(value if rng.random() >= 0.5 else -value for value in differences) / len(
+            differences
+        )
+        if abs(shuffled) >= observed - 1e-12:
+            count += 1
+    return (count + 1.0) / (n_perm + 1.0)
+
+
+def pt4_duration_metrics(exp8a_dir: Path) -> dict[str, Any]:
+    """PT-4 的耗时/成本双口径：失败记 Rcap=60s，成功取真实 sim/wall。"""
+    cases = _load_cases(exp8a_dir)
+    treatment_rows, control_rows = _paired(
+        cases,
+        scenes=("S-C2",),
+        treatment="M7_zs_full",
+        control="M4_event_no_g4",
+    )
+    if not treatment_rows:
+        return {"n_pairs": 0}
+    cap = 60.0
+    sim_t = [
+        float(row["sim_duration_s"]) if row["physical_success"] else cap for row in treatment_rows
+    ]
+    sim_c = [
+        float(row["sim_duration_s"]) if row["physical_success"] else cap for row in control_rows
+    ]
+    wall_t = [
+        float(row["wall_duration_s"]) if row["physical_success"] else cap for row in treatment_rows
+    ]
+    wall_c = [
+        float(row["wall_duration_s"]) if row["physical_success"] else cap for row in control_rows
+    ]
+    cloud_t = [float(row["cloud_requests"]) for row in treatment_rows]
+    cloud_c = [float(row["cloud_requests"]) for row in control_rows]
+    sim_diff = [control - treatment for control, treatment in zip(sim_c, sim_t, strict=True)]
+    wall_diff = [control - treatment for control, treatment in zip(wall_c, wall_t, strict=True)]
+    cloud_diff = [control - treatment for control, treatment in zip(cloud_c, cloud_t, strict=True)]
+    sim_mean_t = sum(sim_t) / len(sim_t)
+    sim_mean_c = sum(sim_c) / len(sim_c)
+    wall_mean_t = sum(wall_t) / len(wall_t)
+    wall_mean_c = sum(wall_c) / len(wall_c)
+    sim_diff_ci = paired_bootstrap_ci(sim_diff)
+    wall_diff_ci = paired_bootstrap_ci(wall_diff)
+    sim_rel_ci = paired_bootstrap_relative_ci(sim_c, sim_t)
+    wall_rel_ci = paired_bootstrap_relative_ci(wall_c, wall_t)
+    cloud_rel_ci = paired_bootstrap_relative_ci(cloud_c, cloud_t)
+    sim_p = sign_flip_permutation_p(sim_diff)
+    wall_p = sign_flip_permutation_p(wall_diff)
+    cloud_p = sign_flip_permutation_p(cloud_diff)
+    return {
+        "n_pairs": len(sim_diff),
+        "r_cap_s": cap,
+        "sim_mean_treatment": sim_mean_t,
+        "sim_mean_control": sim_mean_c,
+        "sim_reduction": 1.0 - sim_mean_t / sim_mean_c if sim_mean_c else 0.0,
+        "sim_ci95": sim_diff_ci,
+        "sim_rel_ci95": sim_rel_ci,
+        "sim_p": sim_p,
+        "wall_mean_treatment": wall_mean_t,
+        "wall_mean_control": wall_mean_c,
+        "wall_reduction": 1.0 - wall_mean_t / wall_mean_c if wall_mean_c else 0.0,
+        "wall_ci95": wall_diff_ci,
+        "wall_rel_ci95": wall_rel_ci,
+        "wall_p": wall_p,
+        "cloud_treatment": sum(cloud_t),
+        "cloud_control": sum(cloud_c),
+        "cloud_reduction": 1.0 - sum(cloud_t) / sum(cloud_c) if sum(cloud_c) else 0.0,
+        "cloud_rel_ci95": cloud_rel_ci,
+        "cloud_p": cloud_p,
+        "sim_differences": sim_diff,
+        "wall_differences": wall_diff,
+        "cloud_differences": cloud_diff,
+    }
 
 
 def holm_bonferroni(rows: list[PairedTestResult], *, alpha: float = 0.05) -> HolmBonferroniTable:
@@ -251,40 +405,48 @@ def evaluate_hypotheses(
                 )
             )
         elif spec.hypothesis_id == "PT-4":
-            treatment_rows, control_rows = _paired(
-                cases8,
-                scenes=spec.scenes,
-                treatment=spec.treatment,
-                control=spec.control,
-            )
-            penalties_t = [0.0 if row["physical_success"] else 60.0 for row in treatment_rows]
-            penalties_c = [0.0 if row["physical_success"] else 60.0 for row in control_rows]
-            median_t = sorted(penalties_t)[len(penalties_t) // 2] if penalties_t else 0.0
-            median_c = sorted(penalties_c)[len(penalties_c) // 2] if penalties_c else 0.0
-            reduction = 1.0 - median_t / median_c if median_c else 0.0
-            differences = [
-                control - treatment
-                for control, treatment in zip(penalties_c, penalties_t, strict=True)
-            ]
-            p_value = sign_test(differences) if differences else 1.0
-            rows.append(
-                PairedTestResult(
-                    hypothesis=spec,
-                    n_pairs=len(differences),
-                    n_treatment_success=sum(
-                        bool(row["physical_success"]) for row in treatment_rows
-                    ),
-                    n_control_success=sum(bool(row["physical_success"]) for row in control_rows),
-                    effect=round(reduction, 6),
-                    statistic=float(median_c - median_t),
-                    p_value_raw=round(p_value, 8),
-                    notes=(
-                        f"median_penalty M7={median_t:.1f}s M4={median_c:.1f}s; "
-                        "resub="
-                        f"{sum(int(row['completed_resubmissions']) for row in treatment_rows)}"
-                    ),
+            metrics = pt4_duration_metrics(exp8a_dir) if exp8a_dir is not None else {}
+            if not metrics.get("n_pairs"):
+                rows.append(
+                    PairedTestResult(
+                        hypothesis=spec,
+                        n_pairs=0,
+                        n_treatment_success=0,
+                        n_control_success=0,
+                        effect=0.0,
+                        statistic=0.0,
+                        p_value_raw=1.0,
+                        notes="no S-C2 pairs",
+                    )
                 )
-            )
+            else:
+                rows.append(
+                    PairedTestResult(
+                        hypothesis=spec,
+                        n_pairs=int(metrics["n_pairs"]),
+                        n_treatment_success=sum(
+                            bool(row["physical_success"]) for row in treatment_rows
+                        ),
+                        n_control_success=sum(
+                            bool(row["physical_success"]) for row in control_rows
+                        ),
+                        effect=round(float(metrics["sim_reduction"]), 6),
+                        statistic=round(
+                            float(metrics["sim_mean_control"])
+                            - float(metrics["sim_mean_treatment"]),
+                            6,
+                        ),
+                        p_value_raw=round(float(metrics["sim_p"]), 8),
+                        notes=(
+                            f"Rcap={metrics['r_cap_s']:.0f}s; "
+                            f"sim_reduction={metrics['sim_reduction']:.4f} "
+                            f"rel_CI95={metrics['sim_rel_ci95'][0]:.4f}/"
+                            f"{metrics['sim_rel_ci95'][1]:.4f}; "
+                            f"wall_reduction={metrics['wall_reduction']:.4f} "
+                            f"cloud_reduction={metrics['cloud_reduction']:.4f}"
+                        ),
+                    )
+                )
         elif spec.hypothesis_id == "PT-5":
             ood_treatment: list[bool] = []
             ood_control: list[bool] = []

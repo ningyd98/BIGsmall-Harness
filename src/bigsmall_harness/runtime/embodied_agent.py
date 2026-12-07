@@ -116,13 +116,17 @@ class EmbodiedAgent:
         camera_ids_used: list[str] = []
         agent_local_recoveries = 0
         replan_events = 0
+        completed_steps: list[dict[str, object]] = []
 
         for turn_idx in range(self._config.max_turns):
             source_obs = obs
+            prompt_history = context_engine.render_prompt_history()
+            prompt_history["completed_steps"] = list(completed_steps)
+            prompt_history["active_effects"] = dict(obs.active_effects)
             proposal = self._planner.propose(
                 instruction=instruction,
                 observation=source_obs,
-                history=context_engine.render_prompt_history(),
+                history=prompt_history,
                 step_index=turn_idx,
                 icl_context=self._config.icl_context,
             )
@@ -135,7 +139,7 @@ class EmbodiedAgent:
             elif proposal.metadata.get("edge_model_call"):
                 planner_edge_requests += 1
                 edge_wall_s += max(0.0, proposal.wall_latency_s)
-            if "parse_error" in proposal.metadata:
+            if proposal.metadata.get("parse_error"):
                 parse_errors += 1
             source = proposal.metadata.get("planner_source")
             if isinstance(source, str) and source:
@@ -295,6 +299,26 @@ class EmbodiedAgent:
             steps_executed += 1
             if feedback.observation is not None:
                 obs = feedback.observation
+            if feedback.accepted and final_action.kind == "skill" and final_action.skill_name:
+                completed_steps.append(
+                    {
+                        "skill": final_action.skill_name,
+                        "params": dict(final_action.params),
+                        "action_id": final_action.action_id,
+                        "step_id": final_action.step_id,
+                        "accepted": True,
+                    }
+                )
+                trace_events.append(
+                    {
+                        "turn": turn_idx,
+                        "sim_time_s": obs.sim_time_s,
+                        "event": "step_committed",
+                        "action_id": final_action.action_id,
+                        "skill_name": final_action.skill_name,
+                        "completed_step_count": len(completed_steps),
+                    }
+                )
 
             post_decisions = self._pipeline.run_after_step(ctx, feedback)
             fb_summary = feedback.message

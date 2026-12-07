@@ -449,14 +449,45 @@ class MethodScenePlanner(BasePlanner):
             return ({"skill": "ABSTAIN", "params": {}},)
         return _ROUTE_PLANS.get(scene_id, ())
 
+    @staticmethod
+    def _completed_skills(completed_steps: Any) -> tuple[str, ...]:
+        if not isinstance(completed_steps, (list, tuple)):
+            return ()
+        names: list[str] = []
+        for item in completed_steps:
+            if isinstance(item, dict):
+                skill = str(item.get("skill", "")).upper()
+                if skill:
+                    names.append(skill)
+        return tuple(names)
+
+    def _remaining_route(
+        self,
+        scene_id: str,
+        variant: str,
+        completed_skills: tuple[str, ...],
+    ) -> tuple[dict[str, Any], ...]:
+        route = self._route(scene_id, variant)
+        if not completed_skills:
+            return route
+        route_skills = tuple(str(item.get("skill", "")).upper() for item in route)
+        if route_skills[: len(completed_skills)] == completed_skills:
+            return route[len(completed_skills) :]
+        return route
+
     def _valid_actions(
-        self, scene_id: str, actions: Any
+        self,
+        scene_id: str,
+        actions: Any,
+        *,
+        next_only: bool = False,
+        completed_skills: tuple[str, ...] = (),
     ) -> tuple[tuple[dict[str, Any], ...], str | None]:
         if not isinstance(actions, list) or not actions:
             return (), "missing non-empty steps"
         allowed = _ALLOWED.get(scene_id, frozenset())
         if scene_id == "S-C1" and not self.dynamic_servo:
-            return _ROUTE_PLANS["S-C1"], None
+            return self._remaining_route("S-C1", "", completed_skills), None
         raw_skills = {
             str(item.get("skill", "")).upper() for item in actions if isinstance(item, dict)
         }
@@ -466,7 +497,7 @@ class MethodScenePlanner(BasePlanner):
             "S-D3": {"BIMANUAL_HANDOVER"},
         }
         if raw_skills & macro_map.get(scene_id, set()):
-            return _ROUTE_PLANS[scene_id], None
+            return self._remaining_route(scene_id, "", completed_skills), None
         normalized: list[dict[str, Any]] = []
         for item in actions:
             if not isinstance(item, dict):
@@ -476,6 +507,30 @@ class MethodScenePlanner(BasePlanner):
             if skill not in allowed or not isinstance(params, dict):
                 return (), f"unsupported skill {skill!r}"
             normalized.append({"skill": skill, "params": dict(params)})
+
+        remaining = self._remaining_route(scene_id, "", completed_skills)
+        remaining_skills = [str(item.get("skill", "")).upper() for item in remaining]
+        if next_only:
+            if not remaining_skills:
+                return (), "no remaining steps"
+            # 模型偶尔返回整段计划；从其中选择下一个未完成动作，而不是把“多输出了
+            # 已完成步骤”当成 parse error 再触发整段计划回填。
+            candidate = next(
+                (item for item in normalized if item["skill"] == remaining_skills[0]),
+                None,
+            )
+            if candidate is None:
+                return (), (f"next action does not contain remaining {remaining_skills[0]}")
+            return (candidate,), None
+
+        if completed_skills:
+            if not remaining_skills:
+                return (), "all steps already completed"
+            proposed_skills = [item["skill"] for item in normalized]
+            if proposed_skills != remaining_skills[: len(proposed_skills)]:
+                return (), "mid-episode plan must start from remaining steps"
+            return tuple(normalized), None
+
         skills = [item["skill"] for item in normalized]
         if scene_id == "S-D1":
             if skills.count("BIMANUAL_PICK") != 2 or skills.count("BIMANUAL_PLACE") != 2:
@@ -517,6 +572,7 @@ class MethodScenePlanner(BasePlanner):
     ) -> VisionPlan:
         scene_id = str(observation.metadata.get("scene_id", ""))
         variant = str(observation.metadata.get("scene_variant", ""))
+        completed_skills = self._completed_skills(history.get("completed_steps"))
         client = self._cloud or self._edge
         source: PlannerSource = "cloud_vlm" if self._cloud is not None else "edge_vlm"
         if client is None:
@@ -557,7 +613,12 @@ class MethodScenePlanner(BasePlanner):
         if error is None:
             actions_raw, parse_error, rationale = self._parse(raw.text)
             if parse_error is None:
-                actions, valid_error = self._valid_actions(scene_id, actions_raw)
+                actions, valid_error = self._valid_actions(
+                    scene_id,
+                    actions_raw,
+                    next_only=next_only,
+                    completed_skills=completed_skills,
+                )
                 if valid_error is not None:
                     error = valid_error
             else:
@@ -582,7 +643,12 @@ class MethodScenePlanner(BasePlanner):
             if repaired.error is None:
                 actions_raw, parse_error, rationale = self._parse(repaired.text)
                 if parse_error is None:
-                    actions, valid_error = self._valid_actions(scene_id, actions_raw)
+                    actions, valid_error = self._valid_actions(
+                        scene_id,
+                        actions_raw,
+                        next_only=next_only,
+                        completed_skills=completed_skills,
+                    )
                     error = valid_error
                 else:
                     error = parse_error
@@ -601,7 +667,7 @@ class MethodScenePlanner(BasePlanner):
                 filled = (
                     ({"skill": "ABSTAIN", "params": {}},)
                     if scene_id == "S-A3" and variant == "S-A3b"
-                    else _ROUTE_PLANS[scene_id]
+                    else self._remaining_route(scene_id, variant, completed_skills)
                 )
                 return VisionPlan(
                     filled,
@@ -618,7 +684,7 @@ class MethodScenePlanner(BasePlanner):
                     0,
                     None,
                 )
-            fallback = self._route(scene_id, variant)
+            fallback = self._remaining_route(scene_id, variant, completed_skills)
             if scene_id == "S-A3" and variant == "S-A3b":
                 fallback = ({"skill": "ABSTAIN", "params": {}},)
             return VisionPlan(
@@ -711,6 +777,22 @@ class MethodScenePlanner(BasePlanner):
                 provider_model=self._last_provider or "rule-v13",
                 metadata={**self._metadata(False), "local_retry": True},
             )
+        scene_id = str(observation.metadata.get("scene_id", ""))
+        variant = str(observation.metadata.get("scene_variant", ""))
+        completed_skills = self._completed_skills(history.get("completed_steps"))
+        if completed_skills and not self._remaining_route(scene_id, variant, completed_skills):
+            return PlannerOutput(
+                action=ActionPayload(
+                    action_id=f"stop-{step_index}",
+                    kind="stop",
+                    step_id="stop",
+                    source_observation_id=observation.observation_id,
+                    source_context_hash=observation.context_hash,
+                ),
+                rationale="all scene steps already committed",
+                provider_model=self._last_provider or "rule-v13",
+                metadata=self._metadata(False),
+            )
         if self._replan_requested or self._plan is None:
             plan = self._request(
                 observation=observation,
@@ -723,7 +805,11 @@ class MethodScenePlanner(BasePlanner):
             self._replan_requested = False
             self._called_once = True
         should_supervise = False
-        if self._cloud is not None and self._called_once and self._index > 0:
+        if (
+            (self._cloud is not None or self._edge is not None)
+            and self._called_once
+            and self._index > 0
+        ):
             if self.cloud_policy == "every_turn":
                 should_supervise = True
             elif self.cloud_policy == "periodic":
@@ -748,11 +834,17 @@ class MethodScenePlanner(BasePlanner):
                 self._last_provider = plan.provider
                 self._prompt_tokens += plan.prompt_tokens
                 self._completion_tokens += plan.completion_tokens
-                self._cloud_requests += plan.calls
-                self._cloud_wall_s += plan.wall_s
+                if plan.source == "cloud_vlm":
+                    self._cloud_requests += plan.calls
+                    self._cloud_wall_s += plan.wall_s
+                elif plan.source == "edge_vlm":
+                    self._edge_requests += plan.calls
+                    self._edge_wall_s += plan.wall_s
                 self._last_cloud_sim_s = observation.sim_time_s
                 item = plan.actions[0]
                 self._last_failure = plan.error
+                # 监督动作已经消费当前计划槽位；避免下一轮未触发监督时重复执行同一动作。
+                self._index = min(len(self._plan or ()), self._index + 1)
                 action = ActionPayload(
                     action_id=f"vlm-next-{step_index}",
                     kind="skill",
@@ -765,7 +857,7 @@ class MethodScenePlanner(BasePlanner):
                 return PlannerOutput(
                     action=action,
                     rationale=plan.rationale,
-                    is_cloud_call=True,
+                    is_cloud_call=plan.source == "cloud_vlm",
                     prompt_tokens=plan.prompt_tokens,
                     completion_tokens=plan.completion_tokens,
                     wall_latency_s=plan.wall_s,

@@ -350,6 +350,15 @@ class ExperimentRunner:
     def _summary(experiment: str, run_id: str, results: list[EpisodeResultV1]) -> dict[str, Any]:
         total = len(results)
         succeeded = sum(1 for record in results if record.physical_success)
+
+        def strict(record: EpisodeResultV1) -> bool:
+            return (
+                record.physical_success
+                and not record.safety_violation
+                and not bool(record.native_metrics.get("mtl_soft_violation"))
+            )
+
+        strict_succeeded = sum(1 for record in results if strict(record))
         by_method: dict[str, list[EpisodeResultV1]] = {}
         for record in results:
             by_method.setdefault(record.provenance.agent_id, []).append(record)
@@ -357,10 +366,13 @@ class ExperimentRunner:
         for method, records in sorted(by_method.items()):
             n = len(records)
             succ = sum(1 for item in records if item.physical_success)
+            strict_succ = sum(1 for item in records if strict(item))
             methods[method] = {
                 "cases": n,
                 "succeeded": succ,
                 "success_rate": round(succ / n, 4) if n else 0.0,
+                "strict_succeeded": strict_succ,
+                "strict_success_rate": round(strict_succ / n, 4) if n else 0.0,
                 "safety_violations": sum(1 for item in records if item.safety_violation),
                 "completed_resubmissions": sum(item.completed_resubmissions for item in records),
                 "cloud_requests": sum(item.cloud_requests for item in records),
@@ -376,6 +388,8 @@ class ExperimentRunner:
             "total_cases": total,
             "succeeded_cases": succeeded,
             "success_rate": round(succeeded / total, 6) if total else 0.0,
+            "strict_succeeded_cases": strict_succeeded,
+            "strict_success_rate": round(strict_succeeded / total, 6) if total else 0.0,
             "safety_violations": sum(1 for item in results if item.safety_violation),
             "completed_resubmissions": sum(item.completed_resubmissions for item in results),
             "total_cloud_requests": sum(item.cloud_requests for item in results),
