@@ -692,6 +692,7 @@ class MethodScenePlanner(BasePlanner):
                 and self._route_tier == "local"
                 and self._edge is not None
                 and self._cloud is not None
+                and scene_id not in {"S-D1", "S-D2", "S-D3"}
             ):
                 self._route_tier = "cloud"
                 self._route_reason = f"local_validation_escalation:{error}"
