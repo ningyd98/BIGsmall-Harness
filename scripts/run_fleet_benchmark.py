@@ -25,7 +25,7 @@ def run(robots: int, tasks: int) -> dict[str, float | int]:
             instruction="pick and place the target into the goal",
             scene_signature=f"scene-{index % 4}",
         )
-        now = float(index) * 0.01
+        now = 0.0
         wait = max(0.0, available[robot] - now)
         waits.append(wait)
         duration = 0.02 if decision.cache_hit else (0.18 if decision.tier == "cloud" else 0.08)
