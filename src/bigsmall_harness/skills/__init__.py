@@ -12,8 +12,10 @@ from bigsmall_harness.skills.base import (
     skill,
 )
 from bigsmall_harness.skills.executor import SkillDAGExecutor, SkillStep
+from bigsmall_harness.skills.vla_backend import VLASkillBackend
 
 __all__ = [
+    "VLASkillBackend",
     "ReadOnlyToolkit",
     "RegisteredSkill",
     "SkillContext",
