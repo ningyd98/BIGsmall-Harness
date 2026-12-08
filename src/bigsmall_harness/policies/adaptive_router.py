@@ -111,6 +111,15 @@ class AdaptiveRouterPolicy:
         )
 
     def decide_initial(self, features: RouteFeatures) -> RouteDecision:
+        # Dual-arm tasks are latency-critical and the local 4B route/compiler
+        # has demonstrated competence on them; keep them local unless perception
+        # is catastrophically degraded, and let validation escalate on failure.
+        if features.bimanual_coupling and features.obs_confidence >= 0.35:
+            return RouteDecision(
+                "local",
+                features.complexity,
+                f"bimanual_local_latency conf={features.obs_confidence:.2f}",
+            )
         if features.obs_confidence < self.confidence_threshold:
             return RouteDecision(
                 "cloud",

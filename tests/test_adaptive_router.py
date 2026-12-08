@@ -83,3 +83,12 @@ def test_cloud_stays_cloud() -> None:
         consecutive_failures=9,
     )
     assert decision.tier == "cloud"
+
+
+def test_bimanual_low_confidence_uses_local_latency_path() -> None:
+    policy = AdaptiveRouterPolicy()
+    features = policy.extract(
+        scene_id="S-D1", instruction="双臂同时分拣", observation=obs(confidence=0.4)
+    )
+    assert features.bimanual_coupling
+    assert policy.decide_initial(features).tier == "local"

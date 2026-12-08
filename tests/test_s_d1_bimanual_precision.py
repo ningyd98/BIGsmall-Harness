@@ -41,7 +41,7 @@ def test_corridor_priority_and_release() -> None:
     assert sched.acquire(zone="center_basket", arm="right")
 
 
-def test_d1_router_complexity_is_cloud_for_bimanual() -> None:
+def test_d1_router_uses_bimanual_local_latency_path() -> None:
     policy = AdaptiveRouterPolicy()
     features = policy.extract(
         scene_id="S-D1",
@@ -49,7 +49,9 @@ def test_d1_router_complexity_is_cloud_for_bimanual() -> None:
         observation=type("O", (), {"metadata": {"online_entities": {}}, "active_effects": {}})(),
     )
     assert features.bimanual_coupling
-    assert policy.decide_initial(features).tier == "cloud"
+    decision = policy.decide_initial(features)
+    assert decision.tier == "local"
+    assert "bimanual_local_latency" in decision.reason
 
 
 def test_s_d1_standard_20_seeds_reaches_85_percent_with_zero_collisions() -> None:
