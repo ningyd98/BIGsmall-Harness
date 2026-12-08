@@ -207,6 +207,25 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
             "completed_steps": getattr(embodied_app, "v14_completed_steps", []),
         }
 
+    @app.post("/api/v14/contact/{scene_id}")
+    async def v14_contact_smoke(scene_id: str) -> dict[str, Any]:
+        if scene_id not in {"S-E1", "S-E2", "S-E3"}:
+            raise HTTPException(status_code=404, detail="unknown contact-rich scene")
+        from bigsmall_harness.envs.generalized.contact_mujoco import ContactMujocoSuite
+
+        suite = ContactMujocoSuite()
+
+        def run() -> dict[str, Any]:
+            results = [suite.run(scene_id, seed) for seed in range(5)]  # type: ignore[arg-type]
+            return {
+                "scene_id": scene_id,
+                "successes": sum(1 for item in results if item.success),
+                "cases": len(results),
+                "results": [item.__dict__ for item in results],
+            }
+
+        return await asyncio.to_thread(run)
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return embodied_app.driver.health().model_dump(mode="json")

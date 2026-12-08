@@ -60,6 +60,7 @@ export function V14({ refresh }: { refresh?: () => void }) {
               <button className="button warning compact" onClick={() => void postJson("/api/v14/fault", { fault_type: "TARGET_MOTION", parameters: { speed_m_s: 0.03, direction_y: 1, duration_s: 1.0 } })}>推偏目标物</button>
               <button className="button subtle compact" onClick={() => void postJson("/api/v14/fault", { fault_type: "OBJECT_SLIP" })}>模拟抓取滑移</button>
               <button className="button subtle compact" onClick={() => void postJson("/api/v14/fault", { network_rtt_ms: 600, network_loss_rate: 0.05, pause_world_during_thinking: false })}>短暂切断云端</button>
+              <button className="button subtle compact" onClick={() => void postJson("/api/v14/contact/S-E1", {})}>S-E1 销孔 5 seeds</button>
             </fieldset>
           </div>
           <div className="lab-control-grid">
