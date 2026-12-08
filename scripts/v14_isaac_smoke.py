@@ -61,9 +61,15 @@ def main() -> int:
         "engine": "isaac_sim_6.0",
         "runs": rows,
         "passed": sum(1 for row in rows if row["status"] == "ISAAC_SMOKE_VALIDATED"),
-        "status": "VALIDATED" if all(row["status"] == "ISAAC_SMOKE_VALIDATED" for row in rows) else "INCOMPLETE",
+        "status": (
+            "VALIDATED"
+            if all(row["status"] == "ISAAC_SMOKE_VALIDATED" for row in rows)
+            else "INCOMPLETE"
+        ),
     }
-    (out / "summary.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "summary.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0 if payload["status"] == "VALIDATED" else 1
 
