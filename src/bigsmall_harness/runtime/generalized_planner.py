@@ -14,6 +14,7 @@ from typing import Any, Literal
 import httpx
 from PIL import Image, ImageDraw
 
+from bigsmall_harness.policies.adaptive_router import AdaptiveRouterPolicy
 from bigsmall_harness.runtime.planners import BasePlanner, PlannerOutput
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload
 
@@ -363,9 +364,15 @@ class MethodScenePlanner(BasePlanner):
         edge_base_url: str = "http://127.0.0.1:11434/v1",
         edge_api_key_env: str = "OLLAMA_API_KEY",
         dynamic_servo: bool = False,
+        adaptive_router: bool = False,
     ) -> None:
         del edge_requests
         self.dynamic_servo = dynamic_servo
+        self.adaptive_router = adaptive_router
+        self._router = AdaptiveRouterPolicy() if adaptive_router else None
+        self._route_tier: str | None = None
+        self._route_reason = "static"
+        self._route_escalated = False
         self.method = method
         self.use_cloud = use_cloud
         self.cloud_policy = cloud_policy
@@ -388,7 +395,7 @@ class MethodScenePlanner(BasePlanner):
                 api_key_env=edge_api_key_env,
                 is_local=True,
             )
-            if (not use_cloud and edge_backend == "ollama")
+            if (edge_backend == "ollama")
             else None
         )
         self._plan: tuple[dict[str, Any], ...] | None = None
@@ -440,6 +447,10 @@ class MethodScenePlanner(BasePlanner):
         self._replan_requested = True
         self._plan = None
         self._index = 0
+        if self.adaptive_router:
+            self._route_tier = "cloud"
+            self._route_reason = "event_replan_escalation"
+            self._route_escalated = True
 
     def queue_retry(self, action: ActionPayload) -> None:
         self._retry_action = action
@@ -573,8 +584,25 @@ class MethodScenePlanner(BasePlanner):
         scene_id = str(observation.metadata.get("scene_id", ""))
         variant = str(observation.metadata.get("scene_variant", ""))
         completed_skills = self._completed_skills(history.get("completed_steps"))
-        client = self._cloud or self._edge
-        source: PlannerSource = "cloud_vlm" if self._cloud is not None else "edge_vlm"
+        client: VisionPlanClient | None
+        if self.adaptive_router and self._router is not None:
+            if self._route_tier is None:
+                features = self._router.extract(
+                    scene_id=scene_id,
+                    instruction=instruction,
+                    observation=observation,
+                    composite_history=self._replan_requested,
+                )
+                decision = self._router.decide_initial(features)
+                self._route_tier = decision.tier
+                self._route_reason = decision.reason
+            if self._route_tier == "local" and self._edge is not None:
+                client = self._edge
+            else:
+                client = self._cloud or self._edge
+        else:
+            client = self._cloud or self._edge
+        source: PlannerSource = "cloud_vlm" if client is self._cloud else "edge_vlm"
         if client is None:
             return VisionPlan(
                 self._route(scene_id, variant),
@@ -659,6 +687,22 @@ class MethodScenePlanner(BasePlanner):
                 actions = None
                 error = "A3b requires abstain"
         if actions is None or not actions:
+            if (
+                self.adaptive_router
+                and self._route_tier == "local"
+                and self._edge is not None
+                and self._cloud is not None
+            ):
+                self._route_tier = "cloud"
+                self._route_reason = f"local_validation_escalation:{error}"
+                self._route_escalated = True
+                return self._request(
+                    observation=observation,
+                    instruction=instruction,
+                    history=history,
+                    next_only=next_only,
+                    failure=failure,
+                )
             self._last_raw_preview = (raw.text or "")[:500]
             if (scene_id in {"S-D1", "S-D2", "S-D3"} and scene_id in _ROUTE_PLANS) or (
                 scene_id == "S-A3" and variant == "S-A3b"
@@ -757,6 +801,9 @@ class MethodScenePlanner(BasePlanner):
             "planner_method_label": self.method,
             "planner_raw_preview": self._last_raw_preview,
             "plan_compiler_filled": self._last_compiler_filled,
+            "adaptive_tier": self._route_tier,
+            "adaptive_reason": self._route_reason,
+            "adaptive_escalated": self._route_escalated,
         }
 
     def propose(

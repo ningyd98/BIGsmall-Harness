@@ -131,6 +131,7 @@ class AgentPresetConfig(BaseModel):
     enable_recovery: bool = True
     enable_safety_shield: bool = True
     dynamic_servo: bool = False
+    adaptive_router: bool = False
     camera_policy: Literal["all", "single_view"] = "all"
     moka_overlay: bool = True
     replan_on_failure: bool = False
@@ -211,6 +212,7 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
             edge_base_url=preset.edge_base_url,
             edge_api_key_env=preset.edge_api_key_env,
             dynamic_servo=preset.dynamic_servo,
+            adaptive_router=preset.adaptive_router,
         )
     return OpenAICompatPlanner(
         model=preset.model,

@@ -1,5 +1,10 @@
 """System 1 policy contracts and System 2 coordination."""
 
+from bigsmall_harness.policies.adaptive_router import (
+    AdaptiveRouterPolicy,
+    RouteDecision,
+    RouteFeatures,
+)
 from bigsmall_harness.policies.base import (
     FastPolicy,
     PolicyCapabilities,
@@ -23,6 +28,9 @@ from bigsmall_harness.policies.vla_http import (
 )
 
 __all__ = [
+    "AdaptiveRouterPolicy",
+    "RouteDecision",
+    "RouteFeatures",
     "DualRateController",
     "DualRateMetrics",
     "DualRateResult",
