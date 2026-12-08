@@ -1,0 +1,20 @@
+matrix_id: exp8a
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: none
+tasks:
+  - S-A1
+  - S-A2
+  - S-A3
+  - S-B1
+  - S-C1
+  - S-C2
+agents:
+  - ../agents/v13_M0_pause_cloud.yaml
+  - ../agents/v13_M_edge_local.yaml
+  - ../agents/v13_M1_world_cloud_sync.yaml
+  - ../agents/v13_M2_world_periodic_b0.yaml
+  - ../agents/v13_M3_event_no_g3.yaml
+  - ../agents/v13_M4_event_no_g4.yaml
+  - ../agents/v13_M7_zs_full.yaml

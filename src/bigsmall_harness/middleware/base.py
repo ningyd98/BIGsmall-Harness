@@ -44,6 +44,8 @@ class ActionContext:
     tokens_used: int = 0
     local_retries_used: int = 0
     recovery_deadline_sim_s: float = 120.0
+    arm_id: str | None = None
+    target_entity_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

@@ -1,8 +1,13 @@
 # BIGsmall-Harness：开源通用具身智能应用框架
 
-**v1.1 功能预览** · Python 3.12 · Apache-2.0
+**v1.3 泛化仿真场景套件** · Python 3.12 · Apache-2.0
 
 BIGsmall-Harness 把本体驱动、在线感知、技能编排和快环策略组合成可常驻运行的具身应用。通过中文 Web Studio 提交自由自然语言任务、查看技能依赖、审批动作和回放会话。桌面机械臂工作站提供零 GPU 演练和 Franka Panda 的 MuJoCo EGL 三维仿真，两种底座都支持从扫描到抓取放置的完整流程。
+
+**v1.3** 新增 Core 9 泛化仿真场景（单臂 6 + 双臂 3）、四维 OOD 域随机化、
+零真值多目标 RGB-D、Dual-Franka 三视角与 MOKA 中央交接，以及 Exp 8/9/10
+无混淆矩阵入口。详细规格见 [泛化仿真场景套件](docs/generalized-sim-suite.md)
+与 [正式实验](docs/v1.3-experiments.md)。
 
 ## 与现有生态的关系
 

@@ -1,0 +1,16 @@
+matrix_id: exp8b_ood4
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: OOD-4
+tasks:
+  - S-A1
+  - S-A2
+  - S-B1
+agents:
+  - ../agents/v13_M_edge_local.yaml
+  - ../agents/v13_M1_world_cloud_sync.yaml
+  - ../agents/v13_M7_no_moka.yaml
+  - ../agents/v13_M7_no_edge_vlm.yaml
+  - ../agents/v13_M7_zs_full.yaml
+  - ../agents/v13_M7_icl.yaml

@@ -359,6 +359,8 @@ class ActionController:
             cloud_requests_used=self._cloud_calls,
             edge_requests_used=self._edge_calls,
             tokens_used=self._tokens,
+            arm_id=trusted_action.arm,
+            target_entity_id=trusted_action.target_entity_id,
         )
         command, decisions, verdict = self._chain.run_before_action(context)
         for recorded in decisions:

@@ -14,7 +14,12 @@ from bigsmall_harness.middleware.consistency_gate import (
     GateAblationMode,
 )
 from bigsmall_harness.middleware.effect_recovery import EffectRecoveryMiddleware
-from bigsmall_harness.middleware.safety_shield import SafetyShieldMiddleware
+from bigsmall_harness.middleware.safety_shield import (
+    Capsule,
+    SafetyShieldMiddleware,
+    capsule_distance,
+    preflight_dual_arm,
+)
 from bigsmall_harness.middleware.scheduler import (
     CloudEdgeSchedulerMiddleware,
     CollaborationMode,
@@ -26,6 +31,7 @@ from bigsmall_harness.middleware.world_clock import (
 
 __all__ = [
     "ActionContext",
+    "Capsule",
     "CloudEdgeSchedulerMiddleware",
     "CollaborationMode",
     "ConsistencyGateMiddleware",
@@ -36,6 +42,8 @@ __all__ = [
     "MiddlewareOutcome",
     "MiddlewarePipeline",
     "SafetyShieldMiddleware",
+    "capsule_distance",
+    "preflight_dual_arm",
     "WaitAccounting",
     "WorldClockMiddleware",
 ]

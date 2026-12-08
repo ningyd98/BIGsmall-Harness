@@ -21,6 +21,23 @@ class EntityState(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
     observed_at_s: float = Field(ge=0.0, allow_inf_nan=False)
     source_camera: str = Field(min_length=1)
+    yaw_rad: float = Field(default=0.0, allow_inf_nan=False)
+    size_m: tuple[FiniteFloat, FiniteFloat, FiniteFloat] | None = None
+    stable: bool = False
+    track_age_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    velocity_uncertainty_m_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+
+class ArmState(BaseModel):
+    """在线本体臂状态；只允许来自关节编码器和夹爪本体感知。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    arm_id: str = Field(pattern=r"^[a-z][a-z0-9_-]*$")
+    tcp_pose: tuple[FiniteFloat, FiniteFloat, FiniteFloat] = (0.0, 0.0, 0.0)
+    gripper_width_m: float = Field(default=0.0, ge=0.0, le=0.2, allow_inf_nan=False)
+    holding: bool = False
+    collision_risk: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
 
 
 class SceneGraph(BaseModel):
@@ -38,3 +55,4 @@ class WorldState(SceneGraph):
     observation_id: str = Field(min_length=1)
     geometric_error_bound_m: float = Field(default=0.0021, ge=0.0, allow_inf_nan=False)
     motion_bound_m_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    arms: dict[str, ArmState] = Field(default_factory=dict)

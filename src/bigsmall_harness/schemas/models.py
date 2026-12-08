@@ -21,6 +21,7 @@ ActionKind = Literal[
     "hold",
     "observe",
     "stop",
+    "abstain",
 ]
 EnvelopeKind = Literal[
     "task",
@@ -73,6 +74,7 @@ class CapabilitiesSpec(BaseModel):
         "hold",
         "observe",
         "stop",
+        "abstain",
     )
     supports_non_pausing_hold: bool = True
 
@@ -186,7 +188,12 @@ class ActionPayload(BaseModel):
     skill_name: str | None = None
     target_object: str | None = None
     target_pose: tuple[float, float, float] | None = None
+    target_quat_wxyz: tuple[float, float, float, float] | None = None
     delta_pose: tuple[float, float, float] | None = None
+    arm: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]*$")
+    target_entity_id: str | None = Field(default=None, min_length=1)
+    bimanual_targets: dict[str, tuple[float, float, float]] = Field(default_factory=dict)
+    abstain: bool = False
     chunk: tuple[dict[str, Any], ...] = ()
     code_source: str | None = None
     hold_duration_s: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
@@ -273,6 +280,20 @@ class EpisodeResultV1(BaseModel):
     app_bytes: int = Field(default=0, ge=0)
     gate_rejections: int = Field(default=0, ge=0)
     local_recoveries: int = Field(default=0, ge=0)
+    provider_version: str | None = None
+    planner_source: str | None = None
+    images_sent_count: int = Field(default=0, ge=0)
+    moka_overlay_applied: bool = False
+    camera_ids_used: list[str] = Field(default_factory=list)
+    mj_step_count: int = Field(default=0, ge=0)
+    hold_steps: int = Field(default=0, ge=0)
+    render_frames: int = Field(default=0, ge=0)
+    min_clearance_m: float | None = Field(default=None, allow_inf_nan=True)
+    estimated_cost_usd: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    eval_rate_tok_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    peak_vram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    peak_ram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    cpu_percent: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     failure_reason: str | None = None
     provenance: ProvenanceRecord
     native_metrics: dict[str, Any] = Field(default_factory=dict)

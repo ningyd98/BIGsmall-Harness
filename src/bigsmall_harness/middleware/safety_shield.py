@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from bigsmall_harness.core.safety import SafetyConfig, SafetyLimits, build_safety_config
@@ -15,6 +16,129 @@ from bigsmall_harness.middleware.base import (
 FORBIDDEN_BYPASS_KEYS: frozenset[str] = frozenset(
     {"disable_safety", "bypass_safety", "ignore_collision", "force_execute"}
 )
+
+
+@dataclass(frozen=True)
+class Capsule:
+    """三维胶囊体；用于双臂全连杆预演，不依赖仿真器真值。"""
+
+    start: tuple[float, float, float]
+    end: tuple[float, float, float]
+    radius_m: float = 0.02
+
+    @property
+    def midpoint(self) -> tuple[float, float, float]:
+        return (
+            (self.start[0] + self.end[0]) / 2.0,
+            (self.start[1] + self.end[1]) / 2.0,
+            (self.start[2] + self.end[2]) / 2.0,
+        )
+
+
+def _sub(
+    a: tuple[float, float, float], b: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _norm(a: tuple[float, float, float]) -> float:
+    return math.sqrt(_dot(a, a))
+
+
+def capsule_distance(first: Capsule, second: Capsule) -> float:
+    """两胶囊表面最小距离；负值表示侵入。"""
+    d1 = _sub(first.end, first.start)
+    d2 = _sub(second.end, second.start)
+    r = _sub(first.start, second.start)
+    a = _dot(d1, d1)
+    e = _dot(d2, d2)
+    f = _dot(d2, r)
+    if a <= 1e-12 and e <= 1e-12:
+        return _norm(_sub(first.start, second.start)) - first.radius_m - second.radius_m
+    if a <= 1e-12:
+        s = 0.0
+        t = min(1.0, max(0.0, f / e))
+    else:
+        c = _dot(d1, r)
+        if e <= 1e-12:
+            t = 0.0
+            s = min(1.0, max(0.0, -c / a))
+        else:
+            b = _dot(d1, d2)
+            denominator = a * e - b * b
+            s = min(1.0, max(0.0, (b * f - c * e) / denominator)) if denominator > 1e-12 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = min(1.0, max(0.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = min(1.0, max(0.0, (b - c) / a))
+    p1 = (first.start[0] + d1[0] * s, first.start[1] + d1[1] * s, first.start[2] + d1[2] * s)
+    p2 = (second.start[0] + d2[0] * t, second.start[1] + d2[1] * t, second.start[2] + d2[2] * t)
+    return _norm(_sub(p1, p2)) - first.radius_m - second.radius_m
+
+
+def _interpolate(first: Capsule, second: Capsule, fraction: float) -> Capsule:
+    def blend(
+        a: tuple[float, float, float], b: tuple[float, float, float]
+    ) -> tuple[float, float, float]:
+        return (
+            a[0] + (b[0] - a[0]) * fraction,
+            a[1] + (b[1] - a[1]) * fraction,
+            a[2] + (b[2] - a[2]) * fraction,
+        )
+
+    return Capsule(
+        blend(first.start, second.start),
+        blend(first.end, second.end),
+        first.radius_m + (second.radius_m - first.radius_m) * fraction,
+    )
+
+
+def preflight_dual_arm(
+    *,
+    left_current: tuple[Capsule, ...],
+    right_current: tuple[Capsule, ...],
+    left_target: tuple[Capsule, ...],
+    right_target: tuple[Capsule, ...],
+    handover: bool = False,
+    step_m: float = 0.01,
+) -> tuple[bool, float]:
+    """以 1 cm 步长预演双臂全连杆胶囊距离；返回 (安全, 最小间距)。"""
+    if not (left_current and right_current and left_target and right_target):
+        return False, 0.0
+    if len(left_current) != len(left_target) or len(right_current) != len(right_target):
+        return False, 0.0
+    length = max(
+        _norm(_sub(left_target[0].start, left_current[0].start)),
+        _norm(_sub(right_target[0].start, right_current[0].start)),
+    )
+    steps = max(2, int(math.ceil(length / max(0.001, step_m))) + 1)
+    threshold = 0.020 if handover else 0.040
+    minimum = math.inf
+    for index in range(steps):
+        fraction = index / (steps - 1)
+        left = tuple(
+            _interpolate(current, target, fraction)
+            for current, target in zip(left_current, left_target, strict=True)
+        )
+        right = tuple(
+            _interpolate(current, target, fraction)
+            for current, target in zip(right_current, right_target, strict=True)
+        )
+        for first in left:
+            for second in right:
+                gap = capsule_distance(first, second)
+                minimum = min(minimum, gap)
+                if gap < threshold:
+                    return False, round(minimum, 6)
+    return True, round(minimum, 6)
+
 
 type Vector3 = tuple[float, float, float]
 
@@ -116,6 +240,13 @@ class SafetyShieldMiddleware(HarnessMiddleware):
                     },
                 )
 
+        dual = ctx.metadata.get("dual_arm_preflight")
+        if isinstance(dual, dict) and dual.get("safe") is False:
+            return self._block(
+                "BIMANUAL_CAPSULE_SEPARATION_VIOLATION",
+                "SAFE_STOP",
+                metadata={"min_distance_m": dual.get("min_distance_m")},
+            )
         return MiddlewareDecision(
             middleware=self.name,
             outcome="ALLOW",

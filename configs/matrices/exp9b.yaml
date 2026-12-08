@@ -1,0 +1,12 @@
+matrix_id: exp9b
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: none
+tasks: [S-D3]
+agents:
+  - ../agents/v13_M7_sup_1_1.yaml
+  - ../agents/v13_M7_sup_1_2.yaml
+  - ../agents/v13_M7_sup_1_4.yaml
+  - ../agents/v13_M7_sup_1_8.yaml
+  - ../agents/v13_M7_zs_full.yaml

@@ -105,3 +105,25 @@ npm run build
 ```
 
 构建先运行 TypeScript 类型检查，再将静态资源写入 [studio/static](../src/bigsmall_harness/studio/static/)。FastAPI 从这里服务单页应用。前端入口和组件见 [studio-web/src](../studio-web/src/)。
+
+## v1.3 泛化场景工作区
+
+侧栏新增「泛化场景」页，用于不启动正式任务队列时的快速验证：
+
+1. 选择 Core 9 场景、种子与 `OOD-1..4`/`ALL`；
+2. 启动后显示 overhead 与单/双臂腕部三视角网格；
+3. MOKA 检测结果以 `M1/M2` 叠层显示；
+4. 可直接触发高层技能（`PICK`/`PLACE`/`STACK`/`TRACK_PICK`/
+   `OPEN_DRAWER`/`BIMANUAL_*`）；
+5. 输入中途改口并提交，观察 G3/G4/MTL 告警；
+6. 「离线判定」只调用仿真回合结束后的私有 evaluator，不在在线路径暴露真值。
+
+前端继续锁定 Node 18.19.1 + Vite 5.4 + React 18 + Tailwind 3.4。构建：
+
+```bash
+cd studio-web
+npm ci --registry=https://registry.npmmirror.com
+npm run build
+```
+
+自测 Studio 使用独立端口 7862，验证后关闭，不干扰端口 7860/18765 的并行主线。

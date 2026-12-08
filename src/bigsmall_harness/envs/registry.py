@@ -32,6 +32,14 @@ BUILTIN_BENCHMARKS: dict[str, BenchmarkEntry] = {
         status="READY",
         description="Deterministic zero-GPU manipulation test double for offline CI",
     ),
+    "generalized_sim": BenchmarkEntry(
+        name="generalized_sim",
+        factory="bigsmall_harness.envs.generalized_mujoco.adapter:GeneralizedMujocoAdapter",
+        runtime_profile="generalized_mujoco",
+        default_transport="subprocess",
+        status="READY",
+        description="v1.3 Core 9 generalized MuJoCo suite (single/dual Franka, RGB-D, OOD)",
+    ),
     "libero": BenchmarkEntry(
         name="libero",
         factory="bigsmall_harness.envs.libero_adapter:LiberoBenchmarkAdapter",
@@ -74,6 +82,10 @@ def list_benchmarks() -> tuple[BenchmarkEntry, ...]:
 def create_adapter(name: str, **kwargs: Any) -> EnvAdapter:
     if name == "fake_manipulation":
         return FakeManipulationAdapter(**kwargs)
+    if name == "generalized_sim":
+        from bigsmall_harness.envs.generalized_mujoco.adapter import GeneralizedMujocoAdapter
+
+        return GeneralizedMujocoAdapter(**kwargs)
     if name == "libero":
         return LiberoBenchmarkAdapter(**kwargs)
     if name == "bigsmall_franka":

@@ -15,6 +15,7 @@ from bigsmall_harness.policies.controllers import (
     MoveItMotionPolicy,
     VisualServoPolicy,
 )
+from bigsmall_harness.policies.visual_servo import DynamicVisualServo, ServoCommand
 from bigsmall_harness.policies.vla_http import (
     MockVLAPolicyServer,
     ProtocolAdapter,
@@ -25,6 +26,7 @@ __all__ = [
     "DualRateController",
     "DualRateMetrics",
     "DualRateResult",
+    "DynamicVisualServo",
     "FastPolicy",
     "MockVLAPolicyServer",
     "MoveItMotionPolicy",
@@ -34,6 +36,7 @@ __all__ = [
     "PolicyRequest",
     "PolicyStepOutput",
     "ProtocolAdapter",
+    "ServoCommand",
     "VLAHttpPolicyClient",
     "VisualServoPolicy",
 ]

@@ -11,3 +11,4 @@ artifacts/
 .DS_Store
 node_modules/
 sessions/
+.venv

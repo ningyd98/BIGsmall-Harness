@@ -35,6 +35,8 @@ class AgentRunConfig:
     max_summary_chars: int = 4000
     compression_enabled: bool = True
     enable_edge_feedback: bool = True
+    replan_on_failure: bool = False
+    local_recovery_enabled: bool = True
     recovery_deadline_sim_s: float = 120.0
     icl_context: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -98,6 +100,9 @@ class EmbodiedAgent:
         edge_requests = 0
         prompt_tokens = 0
         completion_tokens = 0
+        cloud_wall_s = 0.0
+        edge_wall_s = 0.0
+        planner_edge_requests = 0
         app_bytes = 0
         steps_executed = 0
         parse_errors = 0
@@ -105,13 +110,23 @@ class EmbodiedAgent:
         safe_stopped = False
         failure_reason: str | None = None
         local_retries_used = 0
+        planner_source: str | None = None
+        images_sent_count = 0
+        moka_overlay_applied = False
+        camera_ids_used: list[str] = []
+        agent_local_recoveries = 0
+        replan_events = 0
+        completed_steps: list[dict[str, object]] = []
 
         for turn_idx in range(self._config.max_turns):
             source_obs = obs
+            prompt_history = context_engine.render_prompt_history()
+            prompt_history["completed_steps"] = list(completed_steps)
+            prompt_history["active_effects"] = dict(obs.active_effects)
             proposal = self._planner.propose(
                 instruction=instruction,
                 observation=source_obs,
-                history=context_engine.render_prompt_history(),
+                history=prompt_history,
                 step_index=turn_idx,
                 icl_context=self._config.icl_context,
             )
@@ -120,8 +135,23 @@ class EmbodiedAgent:
             app_bytes += proposal.sent_bytes + proposal.received_bytes
             if proposal.is_cloud_call:
                 cloud_requests += 1
-            if "parse_error" in proposal.metadata:
+                cloud_wall_s += max(0.0, proposal.wall_latency_s)
+            elif proposal.metadata.get("edge_model_call"):
+                planner_edge_requests += 1
+                edge_wall_s += max(0.0, proposal.wall_latency_s)
+            if proposal.metadata.get("parse_error"):
                 parse_errors += 1
+            source = proposal.metadata.get("planner_source")
+            if isinstance(source, str) and source:
+                planner_source = source
+            if proposal.metadata.get("vision_call"):
+                images_sent_count += int(proposal.metadata.get("images_sent_count", 0))
+                moka_overlay_applied = moka_overlay_applied or bool(
+                    proposal.metadata.get("moka_overlay_applied", False)
+                )
+                for camera_id in proposal.metadata.get("camera_ids_used", []):
+                    if camera_id not in camera_ids_used:
+                        camera_ids_used.append(str(camera_id))
 
             wait_info: dict[str, Any] = {}
             if proposal.is_cloud_call and world_clock is not None:
@@ -269,6 +299,26 @@ class EmbodiedAgent:
             steps_executed += 1
             if feedback.observation is not None:
                 obs = feedback.observation
+            if feedback.accepted and final_action.kind == "skill" and final_action.skill_name:
+                completed_steps.append(
+                    {
+                        "skill": final_action.skill_name,
+                        "params": dict(final_action.params),
+                        "action_id": final_action.action_id,
+                        "step_id": final_action.step_id,
+                        "accepted": True,
+                    }
+                )
+                trace_events.append(
+                    {
+                        "turn": turn_idx,
+                        "sim_time_s": obs.sim_time_s,
+                        "event": "step_committed",
+                        "action_id": final_action.action_id,
+                        "skill_name": final_action.skill_name,
+                        "completed_step_count": len(completed_steps),
+                    }
+                )
 
             post_decisions = self._pipeline.run_after_step(ctx, feedback)
             fb_summary = feedback.message
@@ -337,6 +387,39 @@ class EmbodiedAgent:
                 )
             )
 
+            if (
+                not feedback.accepted
+                and not feedback.done
+                and final_action.kind == "skill"
+                and local_retries_used < 2
+            ):
+                if self._config.replan_on_failure and hasattr(self._planner, "request_replan"):
+                    replan_events += 1
+                    self._planner.request_replan(
+                        f"{final_action.skill_name}:{feedback.error_code or feedback.message}"
+                    )
+                    trace_events.append(
+                        {
+                            "turn": turn_idx,
+                            "sim_time_s": obs.sim_time_s,
+                            "event": "cloud_replan_requested",
+                            "failed_skill": final_action.skill_name,
+                            "error_code": feedback.error_code,
+                        }
+                    )
+                elif self._config.local_recovery_enabled and hasattr(self._planner, "queue_retry"):
+                    local_retries_used += 1
+                    agent_local_recoveries += 1
+                    self._planner.queue_retry(final_action)
+                    trace_events.append(
+                        {
+                            "turn": turn_idx,
+                            "sim_time_s": obs.sim_time_s,
+                            "event": "local_recovery_queued",
+                            "failed_skill": final_action.skill_name,
+                            "error_code": feedback.error_code,
+                        }
+                    )
             if feedback.safety_violation or any(d.outcome == "SAFE_STOP" for d in post_decisions):
                 safe_stopped = True
                 failure_reason = feedback.error_code or "SAFE_STOP"
@@ -384,13 +467,39 @@ class EmbodiedAgent:
             steps_executed=steps_executed,
             sim_duration_s=round(obs.sim_time_s, 6),
             wall_duration_s=wall_duration_s,
-            cloud_requests=cloud_requests,
-            edge_requests=edge_requests,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+            cloud_requests=max(cloud_requests, int(getattr(self._planner, "cloud_requests", 0))),
+            edge_requests=max(edge_requests, int(getattr(self._planner, "edge_requests", 0))),
+            prompt_tokens=max(prompt_tokens, int(getattr(self._planner, "prompt_tokens", 0))),
+            completion_tokens=max(
+                completion_tokens, int(getattr(self._planner, "completion_tokens", 0))
+            ),
             app_bytes=app_bytes,
             gate_rejections=gate_mw.rejections if gate_mw is not None else 0,
-            local_recoveries=recovery_mw.local_recoveries if recovery_mw is not None else 0,
+            local_recoveries=max(
+                recovery_mw.local_recoveries if recovery_mw is not None else 0,
+                agent_local_recoveries,
+            ),
+            provider_version=getattr(self._planner, "provider_version", None),
+            planner_source=planner_source,
+            images_sent_count=images_sent_count,
+            moka_overlay_applied=moka_overlay_applied,
+            camera_ids_used=camera_ids_used,
+            mj_step_count=int(offline.native_metrics.get("mj_step_count", 0)),
+            hold_steps=int(offline.native_metrics.get("hold_steps", 0)),
+            render_frames=int(offline.native_metrics.get("render_frames", 0)),
+            min_clearance_m=(
+                float(offline.native_metrics["min_clearance_m"])
+                if offline.native_metrics.get("min_clearance_m") is not None
+                else None
+            ),
+            eval_rate_tok_s=(
+                round(
+                    completion_tokens / max(1e-6, cloud_wall_s + edge_wall_s),
+                    3,
+                )
+                if (cloud_wall_s + edge_wall_s) > 0
+                else 0.0
+            ),
             failure_reason=failure_reason or offline.failure_reason,
             provenance=provenance,
             native_metrics={
@@ -404,6 +513,15 @@ class EmbodiedAgent:
                 "world_clock_inference_wait_s": (
                     round(world_clock.total_inference_wait_s, 4) if world_clock is not None else 0.0
                 ),
+                "cloud_wall_s": round(cloud_wall_s, 4),
+                "edge_wall_s": round(edge_wall_s, 4),
+                "planner_edge_requests": planner_edge_requests,
+                "planner_source": planner_source,
+                "images_sent_count": images_sent_count,
+                "moka_overlay_applied": moka_overlay_applied,
+                "camera_ids_used": camera_ids_used,
+                "cloud_replans": replan_events,
+                "provider_version": getattr(self._planner, "provider_version", None),
             },
             trace_path=trace_path_str,
         )

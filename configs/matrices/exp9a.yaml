@@ -1,0 +1,17 @@
+matrix_id: exp9a
+benchmark: generalized_sim
+transport: inprocess
+adapter_kwargs:
+  ood_mode: none
+tasks:
+  - S-D1
+  - S-D2
+  - S-D3
+agents:
+  - ../agents/v13_M_edge_local.yaml
+  - ../agents/v13_M1_world_cloud_sync.yaml
+  - ../agents/v13_M3_event_no_g3.yaml
+  - ../agents/v13_M4_event_no_g4.yaml
+  - ../agents/v13_M7_no_shield.yaml
+  - ../agents/v13_M7_single_view.yaml
+  - ../agents/v13_M7_zs_full.yaml
