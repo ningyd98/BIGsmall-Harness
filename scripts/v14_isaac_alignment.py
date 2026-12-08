@@ -50,9 +50,7 @@ def main() -> int:
                     task_id="isaac_franka_smoke", seed=seed, episode_id=f"v14-isaac-{seed}"
                 )
                 feedback = adapter.step(
-                    ActionPayload(
-                        action_id="isaac-smoke", kind="skill", skill_name="SCAN"
-                    )
+                    ActionPayload(action_id="isaac-smoke", kind="skill", skill_name="SCAN")
                 )
                 observations.append(
                     {

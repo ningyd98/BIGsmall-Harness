@@ -129,6 +129,12 @@ class EmbodiedApp:
         self.drivers = DriverRegistry()
         self._limits = safety_limits or get_safety_limits(spec.safety_profile)
         self._hardware_unlock = hardware_unlock
+        self.v14_router_method = "M8_adaptive_router"
+        self.v14_safety_shield_enabled = True
+        self.v14_router_log: list[dict[str, object]] = []
+        self.v14_completed_steps: list[dict[str, object]] = []
+        self.v14_api_cost_usd = 0.0
+        self.v14_local_autonomy = 0.0
         config = spec.driver
         self.driver = driver or self.drivers.create(
             config.name,

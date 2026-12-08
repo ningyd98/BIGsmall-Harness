@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bigsmall-harness"
-version = "1.0.0a1"
+version = "1.4.0rc1"
 description = "开源通用具身智能应用框架，提供云边协同运行时、安全门禁和中文 Web Studio。"
 readme = "README.md"
 license = "Apache-2.0"

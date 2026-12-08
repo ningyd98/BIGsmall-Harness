@@ -11,12 +11,13 @@ import { Safety } from "./safety";
 import { Sessions } from "./sessions";
 import { Skills } from "./skills";
 import { Generalized } from "./generalized";
+import { V14 } from "./v14";
 import { System } from "./system";
 import { Tasks } from "./tasks";
 import { clockLabels, ErrorNotice, Feedback, StageName } from "./ui";
 import "./style.css";
 
-type Workspace = "tasks" | "middleware" | "safety" | "skills" | "sessions" | "system" | "generalized";
+type Workspace = "tasks" | "middleware" | "safety" | "skills" | "sessions" | "system" | "generalized" | "v14";
 
 const workspaces: { id: Workspace; title: string; icon: LucideIcon }[] = [
   { id: "tasks", title: "任务控制台", icon: LayoutDashboard },
@@ -26,6 +27,7 @@ const workspaces: { id: Workspace; title: string; icon: LucideIcon }[] = [
   { id: "sessions", title: "会话与回放", icon: History },
   { id: "system", title: "系统与知识包", icon: CircuitBoard },
   { id: "generalized", title: "泛化场景", icon: LayoutGrid },
+  { id: "v14", title: "v1.4 全栈台", icon: Activity },
 ];
 
 function currentWorkspace() {
@@ -79,6 +81,7 @@ function App() {
         {workspace === "sessions" && <Sessions liveEvents={events} />}
         {workspace === "system" && <System state={state} />}
         {workspace === "generalized" && <Generalized />}
+        {workspace === "v14" && <V14 refresh={refresh} />}
       </main>
     </div>
   );

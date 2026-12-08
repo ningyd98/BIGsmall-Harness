@@ -22,6 +22,8 @@ jobs:
           .venv/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[dev,studio,observability]'
       - name: 执行静态检查
         run: ./scripts/bigsmall-harness dev check
+      - name: 验证安全盾默认锁死
+        run: ./scripts/bigsmall-harness safety verify-shield
       - name: 执行仅允许回环网络的 pytest
         run: |
           sudo unshare --net bash -ec '
