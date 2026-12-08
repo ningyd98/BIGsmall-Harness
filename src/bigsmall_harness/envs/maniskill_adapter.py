@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
+from bigsmall_harness.envs.maniskill_wrapper import ManiSkillGymEnv
 from bigsmall_harness.schemas import (
     ActionPayload,
     BenchmarkManifestV1,
@@ -80,12 +81,11 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
     def start_episode(self, *, task_id: str, seed: int, episode_id: str) -> ObservationPayload:
         if self._factory is None and not self.available():
             raise RuntimeError("ManiSkill3 unavailable: mani_skill is not installed")
-        if self._factory is None:
-            raise RuntimeError("ManiSkill3 env_factory is required for this host")
         self._task_id = task_id
         self._episode_id = episode_id
         self._step_index = 0
-        self._env = self._factory(task_id=task_id, seed=seed, camera_size=self._camera_size)
+        factory = self._factory or ManiSkillGymEnv
+        self._env = factory(task_id=task_id, seed=seed, camera_size=self._camera_size)
         self._env.reset(seed=seed)
         self._observation = self._make_observation(self._env.observation)
         return self._observation
