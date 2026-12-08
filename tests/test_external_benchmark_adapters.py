@@ -1,4 +1,3 @@
-
 import numpy as np
 
 from bigsmall_harness.envs.maniskill_adapter import ManiSkillBenchmarkAdapter

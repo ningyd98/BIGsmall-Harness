@@ -116,6 +116,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rrd_p.add_argument("--output", type=Path, required=True)
     rrd_p.add_argument("--result-json", type=Path, default=None)
 
+    pareto_p = bench_sub.add_parser(
+        "pareto-report", help="same-denominator multi-model Pareto report"
+    )
+    pareto_p.add_argument("--inputs", nargs="+", type=Path, required=True)
+    pareto_p.add_argument("--output-md", type=Path, default=None)
+    pareto_p.add_argument("--output-json", type=Path, default=None)
+    pareto_p.add_argument("--plot", type=Path, default=None)
+
     mr_p = bench_sub.add_parser("matrix-report", help="aggregate matrix run into Markdown/JSON")
     mr_p.add_argument("--results-root", type=Path, required=True)
     mr_p.add_argument("--run-id", required=True)
@@ -192,6 +200,37 @@ def _handle_env(args: argparse.Namespace) -> int:
 
 
 def _handle_bench(args: argparse.Namespace) -> int:
+    if args.bench_cmd == "pareto-report":
+        from bigsmall_harness.models.registry import markdown_report, pareto_report
+
+        pareto = pareto_report(list(args.inputs))
+        if args.output_md is not None:
+            args.output_md.parent.mkdir(parents=True, exist_ok=True)
+            args.output_md.write_text(markdown_report(pareto), encoding="utf-8")
+        if args.output_json is not None:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(pareto, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        if args.plot is not None:
+            try:
+                import matplotlib.pyplot as plt
+
+                figure, axis = plt.subplots(figsize=(6, 4), dpi=300)
+                for point in pareto["points"]:
+                    axis.scatter(point["mean_cost_usd"], point["success_rate"], s=36)
+                    axis.annotate(point["method"], (point["mean_cost_usd"], point["success_rate"]))
+                axis.set_xlabel("$ / episode")
+                axis.set_ylabel("success rate")
+                axis.set_ylim(0, 1.05)
+                figure.tight_layout()
+                args.plot.parent.mkdir(parents=True, exist_ok=True)
+                figure.savefig(args.plot, dpi=300)
+                plt.close(figure)
+            except ImportError:
+                pareto["plot_warning"] = "matplotlib unavailable"
+        _emit_json(pareto)
+        return 0
     if args.bench_cmd == "list":
         _emit_json({"benchmarks": [asdict(b) for b in list_benchmarks()]})
         return 0

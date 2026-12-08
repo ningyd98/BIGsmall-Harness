@@ -7,7 +7,7 @@ import glob
 import json
 import math
 import statistics
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -91,8 +91,8 @@ def scene_table(runs: tuple[str, ...], title: str, with_clear: bool = False) -> 
     lines = [f"### {title}", ""]
     if with_clear:
         lines += [
-            "| 场景 | 方法 | n | 物理 SR | strict SR | 云/案例 | $/案例 | clear p0 | p25 | p50 | p75 | p100 | 碰撞 | MTL |",
-            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| 场景 | 方法 | n | 物理 SR | strict SR | 云/案例 | $/案例 | clear p0 | p25 | p50 | p75 | p100 | 碰撞 | MTL |",  # noqa: E501
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",  # noqa: E501
         ]
     else:
         lines += [
@@ -118,7 +118,7 @@ def scene_table(runs: tuple[str, ...], title: str, with_clear: bool = False) -> 
                     f"| {scene} | `{method}` | {data['n']} | {data['physical']}/{data['n']} "
                     f"({data['sr'] * 100:.1f}%) | {data['strict']}/{data['n']} "
                     f"({data['strict_sr'] * 100:.1f}%) | {data['cloud_ep']:.2f} | "
-                    f"{data['cost_ep']:.4f} | {data['sim']:.2f} | {data['wall']:.2f} | {data['mtl']} |"
+                    f"{data['cost_ep']:.4f} | {data['sim']:.2f} | {data['wall']:.2f} | {data['mtl']} |"  # noqa: E501
                 )
     return "\n".join(lines) + "\n"
 
@@ -215,7 +215,7 @@ def mem_table() -> str:
     lines = [
         "### MEM 成本/显存 ROI（全部 2,825 案例）",
         "",
-        "| 方法 | n | 成功 | strict | 总费用 | $/Episode | $/Success | 云/案例 | peak VRAM 均值 | 最大 | 成功/GB(max) | $/success/GB(mean) |",
+        "| 方法 | n | 成功 | strict | 总费用 | $/Episode | $/Success | 云/案例 | peak VRAM 均值 | 最大 | 成功/GB(max) | $/success/GB(mean) |",  # noqa: E501
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for method in sorted(groups):
@@ -377,7 +377,7 @@ def main() -> int:
         "`cloud_requests=0`；此前 29 个云监督案例保留在 `exp9b_formal5` / `exp9b_sup12_5`，"
         "不进入主分母。",
         "- 旧 9A M1 0/15 归档在 `results/v13_1/exp9a_m1_buggy_pre_commit7/`，仅作 bug 证据。",
-        "- `strict_success = physical_success AND NOT mtl_soft_violation AND NOT safety_violation`；"
+        "- `strict_success = physical_success AND NOT mtl_soft_violation AND NOT safety_violation`；"  # noqa: E501
         "这是统计口径，不改变物理判定。",
     ]
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")

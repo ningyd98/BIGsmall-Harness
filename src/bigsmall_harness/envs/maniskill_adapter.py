@@ -72,7 +72,9 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
 
     def _require_env(self) -> Any:
         if self._env is None:
-            raise RuntimeError("ManiSkill3 runtime unavailable; install mani-skill in an isolated profile")
+            raise RuntimeError(
+                "ManiSkill3 runtime unavailable; install mani-skill in an isolated profile"
+            )
         return self._env
 
     def start_episode(self, *, task_id: str, seed: int, episode_id: str) -> ObservationPayload:
@@ -89,7 +91,9 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
         return self._observation
 
     def _make_observation(self, raw: dict[str, Any]) -> ObservationPayload:
-        rgb = np.asarray(raw.get("rgb", np.zeros((self._camera_size, self._camera_size, 3))), dtype=np.uint8)
+        rgb = np.asarray(
+            raw.get("rgb", np.zeros((self._camera_size, self._camera_size, 3))), dtype=np.uint8
+        )
         from io import BytesIO
 
         from PIL import Image

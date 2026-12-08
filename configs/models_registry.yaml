@@ -1,0 +1,46 @@
+schema_version: 1
+models:
+  - model_id: cloud-gpt-6.2-sol
+    provider: openai-compatible
+    model: gpt-6.2-sol
+    tier: cloud
+    input_usd_per_1m: 10.0
+    output_usd_per_1m: 30.0
+    image_tokens: 1105
+    peak_vram_gb: 0.0
+    eval_rate_tok_s: 0.0
+    local: false
+    metadata: {tag: cloud}
+  - model_id: local-qwen3-vl-4b
+    provider: ollama
+    model: qwen3-vl-candidate:4b-instruct
+    tier: edge
+    input_usd_per_1m: 0.0
+    output_usd_per_1m: 0.0
+    image_tokens: 0
+    peak_vram_gb: 6.59
+    eval_rate_tok_s: 93.7
+    local: true
+    metadata: {tag: local}
+  - model_id: local-qwen3-vl-8b
+    provider: ollama
+    model: qwen3-vl-research:8b-instruct-q8_0
+    tier: edge
+    input_usd_per_1m: 0.0
+    output_usd_per_1m: 0.0
+    image_tokens: 0
+    peak_vram_gb: 12.46
+    eval_rate_tok_s: 27.6
+    local: true
+    metadata: {tag: local}
+  - model_id: local-gemma4-12b
+    provider: ollama
+    model: gemma4-research:12b-it-qat
+    tier: edge
+    input_usd_per_1m: 0.0
+    output_usd_per_1m: 0.0
+    image_tokens: 0
+    peak_vram_gb: 14.8
+    eval_rate_tok_s: 18.0
+    local: true
+    metadata: {tag: local}
