@@ -116,3 +116,7 @@ System 2 慢环（0.2–2 Hz）分解任务、组织技能与重规划。System 
 | [ICL 与智能体](docs/icl-and-agents.md) | 冻结知识、工具、沙箱、MCP 与会话数据飞轮 |
 
 [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)
+
+## v1.4 全栈升级
+
+v1.4 增加 M8 自适应路由、VLA 混合护栏、接触丰富协议、Sim2Real 四级安全门控、ModelRegistry、FleetGateway 与 7864 Web Studio。安全默认仍为 `REAL_MOTION_DISPATCH_ENABLED=false`、`HardwareExecutionGate=LOCKED`。详见 [docs/v1.4-acceptance-report.md](docs/v1.4-acceptance-report.md) 与 [docs/v1.4-release-notes.md](docs/v1.4-release-notes.md)。

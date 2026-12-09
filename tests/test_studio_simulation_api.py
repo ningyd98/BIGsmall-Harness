@@ -257,3 +257,17 @@ def test_model_health_and_mode_api_use_runtime_and_broadcast_once(
         assert client.get("/api/models").json()["planning_mode"] == "edge_only"
         changes = [event for event in app.events.since(0) if event.type == "planner_mode_changed"]
         assert [event.payload["planning_mode"] for event in changes] == ["edge_only"]
+
+
+def test_v14_contact_smoke_route(studio_client) -> None:
+    from bigsmall_harness.app import AppSpec, EmbodiedApp
+
+    app = EmbodiedApp(AppSpec())
+    with studio_client(app) as client:
+        response = client.post("/api/v14/contact/S-E1", json={})
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["scene_id"] == "S-E1"
+        assert payload["cases"] == 5
+        assert payload["successes"] == 5
+        assert client.post("/api/v14/contact/S-X", json={}).status_code == 404

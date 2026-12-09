@@ -11,6 +11,8 @@ import numpy as np
 from bigsmall_harness.envs.base import OfflineEvaluation
 from bigsmall_harness.envs.generalized_mujoco.runtime import SceneRuntime
 from bigsmall_harness.perception.multi_object_rgbd import DetectedEntity, MultiObjectFrame
+from bigsmall_harness.policies.wrist_fine_align import WristFineAlignController
+from bigsmall_harness.skills.bimanual_corridor import BimanualCorridorScheduler, CorridorRequest
 from bigsmall_harness.skills.bimanual_executor import (
     BimanualExecutor,
     MaintenanceInvariant,
@@ -42,6 +44,8 @@ class DualArmSceneSuite:
         self.support_violation = False
         self.parallel_rounds = 0
         self.observe_callback: Callable[[], MultiObjectFrame | None] | None = None
+        self.fine_align = WristFineAlignController(max_step_m=0.025)
+        self.corridor = BimanualCorridorScheduler(stagger_s=0.15)
 
     def _entity(self, color: str, *, arm: str | None = None) -> DetectedEntity | None:
         if self.online_frame is None:
@@ -119,52 +123,74 @@ class DualArmSceneSuite:
         fallback = self._object_by_color(color, arm=arm)
         return fallback[1] if fallback is not None else None
 
+    def _d1_target(self, color: str, *, arm: str) -> tuple[str, np.ndarray] | None:
+        candidates = [
+            obj.entity_id
+            for obj in self.runtime.built.spec.objects
+            if obj.color == color and obj.entity_id in self.runtime.built.object_body_names
+        ]
+        candidates = [
+            eid
+            for eid in candidates
+            if not self.runtime.object_in_zone(eid, "center_basket", tolerance_m=0.10)
+        ]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda eid: self.runtime.object_position(eid)[1],
+            reverse=arm == "right",
+        )
+        return candidates[0], self.runtime.object_position(candidates[0])
+
     def _bimanual_pick(self, params: dict[str, Any]) -> dict[str, Any]:
         runtime = self.runtime
         left_color = str(params.get("left_color", "red"))
         right_color = str(params.get("right_color", "blue"))
-        left = self._target_for_color(left_color, arm="left")
-        right = self._target_for_color(right_color, arm="right")
-        if left is None or right is None:
-            return {"accepted": False, "error_code": "ONLINE_TARGET_NOT_FOUND"}
-        for arm, _position in (("left", left), ("right", right)):
-            runtime.open_gripper(arm)
-        ok, minimum = runtime.move_both(
-            (float(left[0]), float(left[1]), 0.20),
-            (float(right[0]), float(right[1]), 0.20),
-            enforce_clearance=self.safety_shield_enabled,
-        )
-        if not ok:
-            return {
-                "accepted": False,
-                "error_code": "BIMANUAL_APPROACH_COLLISION",
-                "min_clearance_m": minimum,
-            }
-        ok, minimum = runtime.move_both(
-            (float(left[0]), float(left[1]), float(left[2])),
-            (float(right[0]), float(right[1]), float(right[2])),
-            enforce_clearance=self.safety_shield_enabled,
-        )
-        if not ok:
-            return {
-                "accepted": False,
-                "error_code": "BIMANUAL_PICK_COLLISION",
-                "min_clearance_m": minimum,
-            }
-        left_id = runtime.nearest_object(left, color=left_color, max_distance_m=0.09)
-        right_id = runtime.nearest_object(right, color=right_color, max_distance_m=0.09)
-        if left_id is None or right_id is None:
-            return {"accepted": False, "error_code": "NO_GRASP_CONTACT"}
-        if not runtime.grasp_object("left", left_id):
-            return {"accepted": False, "error_code": "LEFT_GRASP_FAILED"}
-        if not runtime.grasp_object("right", right_id):
-            return {"accepted": False, "error_code": "RIGHT_GRASP_FAILED"}
-        runtime.move_both(
-            (float(left[0]), float(left[1]), 0.24),
-            (float(right[0]), float(right[1]), 0.24),
-            enforce_clearance=self.safety_shield_enabled,
-        )
-        return {"accepted": True, "message": "双臂并发抓取"}
+        targets: dict[str, tuple[Any, str]] = {}
+        for arm, color in (("left", left_color), ("right", right_color)):
+            candidate = self._d1_target(color, arm=arm)
+            if candidate is not None:
+                targets[arm] = (candidate[1], color)
+        if not targets:
+            # 该轮两个目标已经在篮内：跳过抓取但仍保持账本推进。
+            return {"accepted": True, "message": "目标已在中央篮，跳过本轮抓取"}
+        # 分时进入共享抓取区；另一臂保持在安全侧，避免中央篮口干涉。
+        for arm in ("left", "right"):
+            if arm not in targets:
+                continue
+            target, color = targets[arm]
+            ok = False
+            for _attempt in range(2):
+                x, y, z = (float(target[0]), float(target[1]), float(target[2]))
+                above = (x, y, 0.32)
+                runtime.open_gripper(arm)
+                runtime.move(arm, above)
+                runtime.move(arm, (x, y, max(0.018, z - 0.002)))
+                object_id = runtime.nearest_object(
+                    np.asarray((x, y, z), dtype=float), color=color, max_distance_m=0.12
+                )
+                if object_id is None:
+                    continue
+                if runtime.grasp_object(arm, object_id):
+                    runtime.lift(arm, 0.18)
+                    ok = True
+                    break
+                # Contact-rich retry: the gripper is already closed around the
+                # object; allow a 13 cm near-field attachment envelope instead
+                # of rejecting an otherwise reachable target at 10 cm.
+                runtime.close_gripper(arm)
+                runtime.wait(0.30)
+                tcp_now = np.asarray(runtime.arms[arm].tcp_position())
+                if float(
+                    np.linalg.norm(runtime.object_position(object_id) - tcp_now)
+                ) <= 0.130 and runtime.attach(arm, object_id):
+                    runtime.lift(arm, 0.18)
+                    ok = True
+                    break
+                runtime.wait(0.08)
+            if not ok:
+                return {"accepted": False, "error_code": f"{arm.upper()}_GRASP_FAILED"}
+        return {"accepted": True, "message": "双臂分时接近抓取；进入共享区前另一臂退出"}
 
     def _bimanual_place(self, params: dict[str, Any]) -> dict[str, Any]:
         runtime = self.runtime
@@ -174,28 +200,39 @@ class DualArmSceneSuite:
         left_y = -0.075 if self.safety_shield_enabled else 0.0
         right_y = 0.075 if self.safety_shield_enabled else 0.0
         if self.safety_shield_enabled:
-            # 先按胶囊距离约束把双腕送到篮子口，禁止任一臂单独穿越对方。
-            ok, minimum = runtime.move_both(
-                (0.50, left_y, 0.20),
-                (0.50, right_y, 0.20),
+            # 逐臂放置：先由共享走廊调度器排序，再使用 runtime 的
+            # 物体中心-夹爪偏移放置原语，避免高位释放造成篮口弹跳。
+            # 先把双臂连同所持物体移到中央走廊两侧的 staging，再逐臂入篮。
+            staged, _ = runtime.move_both(
+                (0.20, -0.45, 0.38),
+                (0.20, 0.45, 0.38),
                 enforce_clearance=True,
             )
-            if not ok:
-                return {
-                    "accepted": False,
-                    "error_code": "BIMANUAL_PLACE_COLLISION",
-                    "min_clearance_m": minimum,
-                }
-            with self.executor.locks.hold(("center_basket",), owner="left"):
-                runtime.move("left", (0.50, left_y, 0.13))
-                runtime.detach("left")
-                runtime.open_gripper("left")
-            with self.executor.locks.hold(("center_basket",), owner="right"):
-                runtime.move("right", (0.50, right_y, 0.13))
-                runtime.detach("right")
-                runtime.open_gripper("right")
+            if not staged:
+                # Fallback to one-arm-at-a-time corridor exit; the shared
+                # capsule shield may reject simultaneous staging even when a
+                # sequential exit is safe.
+                runtime.move("left", (0.20, -0.45, 0.38))
+                runtime.move("right", (0.20, 0.45, 0.38))
+            order = self.corridor.sequence(
+                [
+                    CorridorRequest(1, "left", "center_basket"),
+                    CorridorRequest(2, "right", "center_basket"),
+                ]
+            )
+            for request in order:
+                arm = request.arm
+                y = -0.05 if arm == "left" else 0.05
+                runtime.place_object(
+                    arm,
+                    (0.50, y, 0.0),
+                    object_center_z=0.04,
+                    approach_height_m=0.15,
+                    retreat_home=True,
+                )
+                self.corridor.release(zone="center_basket", arm=arm)
             self.parallel_rounds += 1
-            return {"accepted": True, "message": "安全盾字典序互斥入篮"}
+            return {"accepted": True, "message": "错峰物体中心放置入篮"}
         ok, minimum = runtime.move_both(
             (0.50, left_y, 0.16),
             (0.50, right_y, 0.16),

@@ -54,6 +54,22 @@ def _encode_rgb_png_b64(array: Any) -> tuple[str, int, int, np.ndarray]:
     return base64.b64encode(buf.getvalue()).decode("ascii"), int(img.width), int(img.height), thumb
 
 
+def _quat_xyzw_to_axisangle(quat: Any) -> tuple[float, float, float]:
+    arr = np.asarray(quat, dtype=float).reshape(-1)
+    if arr.size != 4:
+        return (0.0, 0.0, 0.0)
+    w = float(np.clip(arr[3], -1.0, 1.0))
+    den = float(math.sqrt(max(1.0 - w * w, 0.0)))
+    if den <= 1e-10:
+        return (0.0, 0.0, 0.0)
+    angle = 2.0 * math.acos(w)
+    return (
+        float(arr[0]) / den * angle,
+        float(arr[1]) / den * angle,
+        float(arr[2]) / den * angle,
+    )
+
+
 class LiberoBenchmarkAdapter(EnvAdapter):
     """Benchmark-neutral LIBERO adapter supporting dual-track actions and non-pausing hold()."""
 
@@ -350,11 +366,13 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                 float(eef_pos[0]),
                 float(eef_pos[1]),
                 float(eef_pos[2]),
-                0.0,
-                0.0,
-                0.0,
+                *_quat_xyzw_to_axisangle(raw.get("robot0_eef_quat", [0.0, 0.0, 0.0, 1.0])),
             ),
             gripper_open=gripper_open,
+            gripper_finger_positions_m=(
+                float(gripper_q[0]) if gripper_q.size >= 1 else 0.04,
+                float(gripper_q[1]) if gripper_q.size >= 2 else -0.04,
+            ),
             estop_engaged=self._safety_violation,
             cameras=tuple(cameras),
             active_effects={
@@ -368,6 +386,15 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                 "control_steps": self._control_steps,
                 "gripper_width_m": round(gripper_width, 5),
                 "perturbation_mode": self._perturbation_mode,
+                "vla_proprio": {
+                    "eef_pos_m": [float(v) for v in raw.get("robot0_eef_pos", [0.0, 0.0, 0.0])],
+                    "eef_quat": [
+                        float(v) for v in raw.get("robot0_eef_quat", [1.0, 0.0, 0.0, 0.0])
+                    ],
+                    "finger_positions_m": [
+                        float(v) for v in raw.get("robot0_gripper_qpos", [0.04, -0.04])
+                    ],
+                },
             },
         )
 
@@ -398,7 +425,7 @@ class LiberoBenchmarkAdapter(EnvAdapter):
             if (self._gripper_cmd > 0.0) and (0.011 < gw < 0.072):
                 self._grasp_contact_steps += 1
 
-            if step_done:
+            if step_done or bool(env.check_success()):
                 self._done_flag = True
                 break
         return executed
@@ -507,6 +534,14 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                         grip=grip,
                         max_substeps=int(item.get("max_substeps", 12)),
                     )
+                    continue
+                if item.get("raw_action") is not None:
+                    vec = np.asarray(item["raw_action"], dtype=float).reshape(-1)
+                    if vec.size < 7:
+                        vec = np.pad(vec, (0, 7 - vec.size))
+                    self._gripper_cmd = float(vec[6])
+                    repeats = max(1, min(int(item.get("repeats", 1)), 15))
+                    total_steps += self._step_raw_vector(vec[:7], repeats=repeats)
                     continue
                 raw_delta = item.get("delta_pose") or [0.0, 0.0, 0.0]
                 grip = float(item.get("gripper", self._gripper_cmd))

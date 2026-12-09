@@ -672,8 +672,14 @@ class SceneRuntime:
             second = self.model.geom(int(contact.geom2)).name
             if "finger" in first or "finger" in second:
                 contacts.add((first, second))
-            left_right = (first.startswith("left_") and second.startswith("right_")) or (
-                second.startswith("left_") and first.startswith("right_")
+
+            def is_arm_geom(name: str, side: str) -> bool:
+                return name.startswith(f"{side}_") and any(
+                    token in name for token in ("link", "hand", "finger")
+                )
+
+            left_right = (is_arm_geom(first, "left") and is_arm_geom(second, "right")) or (
+                is_arm_geom(second, "left") and is_arm_geom(first, "right")
             )
             if left_right:
                 self._arm_collision_events.append({"geoms": [first, second]})

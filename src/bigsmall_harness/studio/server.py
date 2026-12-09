@@ -141,6 +141,91 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
         fields = [".".join(map(str, error["loc"])) for error in exc.errors()]
         return JSONResponse({"detail": f"请求参数格式无效（{', '.join(fields)}）"}, status_code=422)
 
+    @app.get("/api/v14/status")
+    def v14_status() -> dict[str, Any]:
+        state = embodied_app.state()
+        return {
+            "schema": "v1.4-studio",
+            "stage": state.get("stage"),
+            "clock_domain": state.get("clock_domain"),
+            "hardware_execution_gate": "LOCKED",
+            "real_motion_dispatch_enabled": False,
+            "evaluation_stage": embodied_app.spec.stage
+            if hasattr(embodied_app, "spec")
+            else "simulation",
+            "cameras": state.get("cameras", []),
+            "metrics": state.get("metrics", {}),
+            "router": {
+                "method": getattr(embodied_app, "v14_router_method", "M8_adaptive_router"),
+                "local_autonomy": getattr(embodied_app, "v14_local_autonomy", 0.0),
+                "decisions": getattr(embodied_app, "v14_router_log", []),
+            },
+            "safety_shield_enabled": getattr(embodied_app, "v14_safety_shield_enabled", True),
+            "ledger": getattr(embodied_app, "v14_completed_steps", []),
+            "api_cost_usd": getattr(embodied_app, "v14_api_cost_usd", 0.0),
+        }
+
+    @app.post("/api/v14/fault")
+    async def v14_fault(request: Request) -> dict[str, Any]:
+        await asyncio.to_thread(embodied_app.require_simulation, "v14_fault_injection")
+        data = await _simulation_json(request)
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=422, detail="故障注入请求需为 JSON 对象")
+        return await asyncio.to_thread(embodied_app.apply_simulation_faults, data)
+
+    @app.post("/api/v14/router")
+    async def v14_router(request: Request) -> dict[str, Any]:
+        data = await _simulation_json(request)
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=422, detail="路由请求需为 JSON 对象")
+        payload = data
+        method = str(payload.get("method", "M8_adaptive_router"))
+        if method not in {
+            "M_edge_local",
+            "M7_zs_full",
+            "M8_adaptive_router",
+            "M2_periodic_b0",
+        }:
+            raise HTTPException(status_code=422, detail="未知 v1.4 路由模式")
+        embodied_app.v14_router_method = method
+        return {"accepted": True, "method": method}
+
+    @app.post("/api/v14/shield")
+    async def v14_shield(request: Request) -> dict[str, Any]:
+        data = await _simulation_json(request)
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=422, detail="安全盾请求需为 JSON 对象")
+        enabled = bool(data.get("enabled", True))
+        embodied_app.v14_safety_shield_enabled = enabled
+        return {"accepted": True, "safety_shield_enabled": enabled}
+
+    @app.get("/api/v14/metrics")
+    def v14_metrics() -> dict[str, Any]:
+        return {
+            "metrics": embodied_app.motion.metrics(),
+            "api_cost_usd": getattr(embodied_app, "v14_api_cost_usd", 0.0),
+            "completed_steps": getattr(embodied_app, "v14_completed_steps", []),
+        }
+
+    @app.post("/api/v14/contact/{scene_id}")
+    async def v14_contact_smoke(scene_id: str) -> dict[str, Any]:
+        if scene_id not in {"S-E1", "S-E2", "S-E3"}:
+            raise HTTPException(status_code=404, detail="unknown contact-rich scene")
+        from bigsmall_harness.envs.generalized.contact_mujoco import ContactMujocoSuite
+
+        suite = ContactMujocoSuite()
+
+        def run() -> dict[str, Any]:
+            results = [suite.run(scene_id, seed) for seed in range(5)]  # type: ignore[arg-type]
+            return {
+                "scene_id": scene_id,
+                "successes": sum(1 for item in results if item.success),
+                "cases": len(results),
+                "results": [item.__dict__ for item in results],
+            }
+
+        return await asyncio.to_thread(run)
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return embodied_app.driver.health().model_dump(mode="json")
