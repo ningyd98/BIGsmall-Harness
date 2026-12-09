@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
 from bigsmall_harness.envs.generalized_mujoco.dual_arm_suite import DualArmSceneSuite
@@ -33,7 +33,14 @@ from bigsmall_harness.schemas import (
     ResourceSpec,
     StepFeedback,
 )
-from bigsmall_harness.schemas.scene_spec import OODConfig
+from bigsmall_harness.schemas.scene_spec import (
+    EVERYDAY_DUAL_SCENE_IDS,
+    EVERYDAY_SCENE_IDS,
+    OODConfig,
+)
+
+if TYPE_CHECKING:
+    from bigsmall_harness.envs.generalized_mujoco.everyday_suite import EverydayContactSuite
 
 _SINGLE_SEED_RANGES: dict[str, tuple[int, int]] = {
     "S-A1": (2026128100, 20),
@@ -48,7 +55,16 @@ _DUAL_SEED_RANGES: dict[str, tuple[int, int]] = {
     "S-D2": (2026128720, 20),
     "S-D3": (2026128740, 20),
 }
-_SCENE_TASK_IDS: tuple[str, ...] = scene_task_ids()
+_EVERYDAY_SEED_RANGES: dict[str, tuple[int, int]] = {
+    "S-F1": (2026128800, 15),
+    "S-F2": (2026128820, 15),
+    "S-F3": (2026128840, 15),
+    "S-F1b": (2026128860, 15),
+    "S-F2b": (2026128880, 15),
+    "S-F3b": (2026128900, 15),
+}
+_SEED_RANGES = {**_SINGLE_SEED_RANGES, **_DUAL_SEED_RANGES, **_EVERYDAY_SEED_RANGES}
+_SCENE_TASK_IDS = scene_task_ids(include_everyday=True)
 _LANGUAGE_VARIANTS = (0, 1, 2, 3, 4)
 
 
@@ -70,7 +86,8 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._platform_speed_m_s = platform_speed_m_s
         self._runtime: SceneRuntime | None = None
         self._perception = MultiObjectPerception()
-        self._suite: SingleArmSceneSuite | DualArmSceneSuite | None = None
+        self._suite: SingleArmSceneSuite | DualArmSceneSuite | EverydayContactSuite | None = None
+        self._everyday_suite: EverydayContactSuite | None = None
         self._episode_id = "uninitialized"
         self._task_id = ""
         self._seed = 0
@@ -84,6 +101,8 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._moka_overlay = True
         self._dynamic_servo = False
         self._safety_shield = True
+        self._ft_shield = True
+        self._compliance = True
 
     def _ood_for_seed(self, seed: int) -> OODConfig:
         if "OOD-4" in self._ood.dimensions():
@@ -95,7 +114,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
     def manifest(self) -> BenchmarkManifestV1:
         tasks: list[BenchmarkTaskSpec] = []
         for scene_id in _SCENE_TASK_IDS:
-            base, count = _SINGLE_SEED_RANGES.get(scene_id) or _DUAL_SEED_RANGES[scene_id]
+            base, count = _SEED_RANGES[scene_id]
             seeds = tuple(base + index for index in range(count))
             instructions = {
                 str(seed): scene_instruction(scene_id, seed, self._ood_for_seed(seed))
@@ -109,7 +128,11 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                     max_steps=70,
                     instructions_by_seed=instructions,
                     native={
-                        "scene_family": "dual_arm" if scene_id.startswith("S-D") else "single_arm"
+                        "scene_family": (
+                            "dual_arm"
+                            if scene_id in EVERYDAY_DUAL_SCENE_IDS or scene_id in _DUAL_SEED_RANGES
+                            else "single_arm"
+                        )
                     },
                 )
             )
@@ -130,6 +153,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                     "left_wrist_rgb",
                     "right_wrist_rgb",
                     "proprio",
+                    "wrist_ft",
                 ),
                 supports_non_pausing_hold=True,
             ),
@@ -143,11 +167,15 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         moka_overlay: bool = True,
         dynamic_servo: bool = False,
         safety_shield: bool = True,
+        enable_ft_shield: bool = True,
+        enable_compliance: bool = True,
     ) -> None:
         self._camera_policy = camera_policy
         self._moka_overlay = moka_overlay
         self._dynamic_servo = dynamic_servo
         self._safety_shield = safety_shield
+        self._ft_shield = enable_ft_shield
+        self._compliance = enable_compliance
 
     def start_episode(self, *, task_id: str, seed: int, episode_id: str) -> ObservationPayload:
         if task_id not in _SCENE_TASK_IDS:
@@ -172,7 +200,18 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             platform_speed_m_s=self._platform_speed_m_s,
         )
         self._perception.reset()
-        if task_id.startswith("S-D"):
+        if task_id in EVERYDAY_SCENE_IDS:
+            from bigsmall_harness.envs.generalized_mujoco.everyday_suite import EverydayContactSuite
+
+            self._everyday_suite = EverydayContactSuite(
+                self._runtime,
+                instruction=built.spec.instruction,
+                enable_ft_shield=self._ft_shield,
+                enable_compliance=self._compliance,
+            )
+            self._everyday_suite.observe_callback = self.observe
+            self._suite = self._everyday_suite
+        elif task_id.startswith("S-D"):
             self._suite = DualArmSceneSuite(
                 self._runtime,
                 seed=self._seed,
@@ -215,7 +254,9 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             metadata.pop("moka_overlay", None)
             metadata.pop("moka_global_ids", None)
             observation = observation.model_copy(update={"metadata": metadata})
-        if self._suite is not None:
+        if self._everyday_suite is not None:
+            return self._everyday_suite.observe(observation)
+        if isinstance(self._suite, (SingleArmSceneSuite, DualArmSceneSuite)):
             self._suite.online_frame = self._perception.last_frame
             if isinstance(self._suite, DualArmSceneSuite):
                 self._suite.moka_ids = tuple(
@@ -272,7 +313,8 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                 observation=observation,
                 details={"abstained": True},
             )
-        self._suite.online_frame = self._perception.last_frame
+        if isinstance(self._suite, (SingleArmSceneSuite, DualArmSceneSuite)):
+            self._suite.online_frame = self._perception.last_frame
         before_steps = self._runtime.mj_step_count
         if str(action.skill_name or "").upper() == "REINSTRUCT" and isinstance(
             action.params.get("instruction"), str
@@ -310,7 +352,7 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             done = False
         observation = self.observe()
         safety = not bool((self._runtime.data.qpos == self._runtime.data.qpos).all())
-        if isinstance(self._suite, DualArmSceneSuite):
+        if self._runtime.dual:
             safety = safety or bool(self._runtime.arm_collision_events)
         return StepFeedback(
             accepted=accepted,
@@ -378,6 +420,8 @@ class GeneralizedMujocoAdapter(EnvAdapter):
                 self._runtime._fault_slip = True  # noqa: SLF001
             elif fault_type == "COMPOUND_FAULT":
                 self._runtime._compound_fault_pending = True  # noqa: SLF001
+            elif self._everyday_suite is not None:
+                self._everyday_suite.inject_fault(fault_type)
             else:
                 raise ValueError(f"不支持的泛化场景故障 {fault_type}")
             return {"applied": True, "fault_type": fault_type}
@@ -390,3 +434,4 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             finally:
                 self._runtime = None
                 self._suite = None
+                self._everyday_suite = None

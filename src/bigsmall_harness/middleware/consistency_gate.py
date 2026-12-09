@@ -19,6 +19,8 @@ from bigsmall_harness.middleware.base import (
     MiddlewareDecision,
 )
 from bigsmall_harness.schemas import ObservationPayload
+from bigsmall_harness.schemas.scene_spec import EVERYDAY_SCENE_IDS
+from bigsmall_harness.skills.everyday_steps import EVERYDAY_SKILL_SPECS
 
 GateAblationMode = Literal["full", "b3", "no_uncertainty", "no_time_validity"]
 _HANDOVER_SKILLS = frozenset({"HANDOVER", "BIMANUAL_HANDOVER", "GRASP_HANDOVER"})
@@ -123,7 +125,10 @@ class ConsistencyGateMiddleware(HarnessMiddleware):
         skill_name = (ctx.action.skill_name or "").upper()
         if (
             ctx.action.kind == "skill"
-            and skill_name in _ONLINE_RESOLVED_SKILLS
+            and (
+                skill_name in _ONLINE_RESOLVED_SKILLS
+                or (ctx.task_id in EVERYDAY_SCENE_IDS and skill_name in EVERYDAY_SKILL_SPECS)
+            )
             and ctx.action.target_pose is None
             and ctx.action.delta_pose is None
             and not ctx.action.chunk

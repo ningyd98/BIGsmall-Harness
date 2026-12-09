@@ -7,10 +7,11 @@ import os
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bigsmall_harness.devtools.dev_runner import freeze_directory_sha256
 from bigsmall_harness.evaluation.runner import (
@@ -22,6 +23,9 @@ from bigsmall_harness.evaluation.runner import (
 from bigsmall_harness.protocols import InProcessBenchmarkClient
 from bigsmall_harness.runtime import AgentRunConfig, EmbodiedAgent
 from bigsmall_harness.schemas import EpisodeResultV1, ProvenanceRecord
+
+if TYPE_CHECKING:
+    from bigsmall_harness.envs.generalized_mujoco.adapter import GeneralizedMujocoAdapter
 
 
 @dataclass(frozen=True)
@@ -123,10 +127,12 @@ class ExperimentRunner:
         *,
         results_root: Path,
         adapter_kwargs: dict[str, Any] | None = None,
+        adapter_factory: Callable[..., GeneralizedMujocoAdapter] | None = None,
         repo_root: Path | None = None,
     ) -> None:
         self.results_root = results_root.resolve()
         self.adapter_kwargs = dict(adapter_kwargs or {})
+        self.adapter_factory = adapter_factory
         self.repo_root = (repo_root or Path(__file__).resolve().parents[3]).resolve()
 
     def run(
@@ -178,7 +184,8 @@ class ExperimentRunner:
                 GeneralizedMujocoAdapter,
             )
 
-            adapter = GeneralizedMujocoAdapter(**self.adapter_kwargs)
+            factory = self.adapter_factory or GeneralizedMujocoAdapter
+            adapter = factory(**self.adapter_kwargs)
             client = InProcessBenchmarkClient(adapter)
             manifest = client.manifest()
             manifest_sha = manifest.canonical_sha256()
@@ -219,7 +226,7 @@ class ExperimentRunner:
                             results.append(previous)
                             reused += 1
                             continue
-                if guard.exhausted:
+                if preset.use_cloud and guard.exhausted:
                     paused_reason = "BUDGET_GUARD_TRIGGERED"
                     break
                 if shutil.disk_usage(self.repo_root).free / 1e9 < budget.min_disk_gb:
@@ -230,6 +237,8 @@ class ExperimentRunner:
                     moka_overlay=preset.moka_overlay,
                     dynamic_servo=preset.dynamic_servo,
                     safety_shield=preset.enable_safety_shield,
+                    enable_ft_shield=preset.enable_ft_shield,
+                    enable_compliance=preset.enable_compliance,
                 )
                 agent = EmbodiedAgent(
                     planner=_build_planner(preset),
@@ -286,7 +295,14 @@ class ExperimentRunner:
                     max(telemetry_peak.cpu_percent, peak.cpu_percent),
                 )
                 cost = (
-                    guard.charge(record.prompt_tokens, record.completion_tokens)
+                    guard.charge(
+                        record.prompt_tokens
+                        if record.cloud_prompt_tokens is None
+                        else record.cloud_prompt_tokens,
+                        record.completion_tokens
+                        if record.cloud_completion_tokens is None
+                        else record.cloud_completion_tokens,
+                    )
                     if record.cloud_requests > 0
                     else 0.0
                 )
@@ -352,6 +368,8 @@ class ExperimentRunner:
         succeeded = sum(1 for record in results if record.physical_success)
 
         def strict(record: EpisodeResultV1) -> bool:
+            if record.strict_success is not None:
+                return record.strict_success
             return (
                 record.physical_success
                 and not record.safety_violation

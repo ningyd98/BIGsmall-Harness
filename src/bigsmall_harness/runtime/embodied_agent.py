@@ -24,6 +24,7 @@ from bigsmall_harness.schemas import (
     EpisodeResultV1,
     ProvenanceRecord,
 )
+from bigsmall_harness.schemas.scene_spec import EVERYDAY_SCENE_IDS
 from bigsmall_harness.tools import SafeCodeSandbox, Toolkit
 
 
@@ -117,6 +118,7 @@ class EmbodiedAgent:
         agent_local_recoveries = 0
         replan_events = 0
         completed_steps: list[dict[str, object]] = []
+        everyday = task_id in EVERYDAY_SCENE_IDS
 
         for turn_idx in range(self._config.max_turns):
             source_obs = obs
@@ -133,13 +135,34 @@ class EmbodiedAgent:
             prompt_tokens += proposal.prompt_tokens
             completion_tokens += proposal.completion_tokens
             app_bytes += proposal.sent_bytes + proposal.received_bytes
-            if proposal.is_cloud_call:
+            edge_plan = bool(proposal.metadata.get("edge_model_call"))
+            if everyday:
+                cloud_calls = int(
+                    proposal.metadata.get("cloud_model_calls", proposal.is_cloud_call)
+                )
+                edge_calls = int(proposal.metadata.get("edge_model_calls", edge_plan))
+                cloud_requests += cloud_calls
+                planner_edge_requests += edge_calls
+                cloud_wall_s += float(
+                    proposal.metadata.get(
+                        "cloud_inference_wall_s", proposal.wall_latency_s if cloud_calls else 0.0
+                    )
+                )
+                edge_wall_s += float(
+                    proposal.metadata.get(
+                        "edge_inference_wall_s", proposal.wall_latency_s if edge_calls else 0.0
+                    )
+                )
+                edge_plan = edge_calls > 0
+            elif proposal.is_cloud_call:
                 cloud_requests += 1
                 cloud_wall_s += max(0.0, proposal.wall_latency_s)
-            elif proposal.metadata.get("edge_model_call"):
+            elif edge_plan:
                 planner_edge_requests += 1
                 edge_wall_s += max(0.0, proposal.wall_latency_s)
-            if proposal.metadata.get("parse_error"):
+            if everyday:
+                parse_errors += int(proposal.metadata.get("parse_error_count", 0))
+            elif proposal.metadata.get("parse_error"):
                 parse_errors += 1
             source = proposal.metadata.get("planner_source")
             if isinstance(source, str) and source:
@@ -153,8 +176,18 @@ class EmbodiedAgent:
                     if camera_id not in camera_ids_used:
                         camera_ids_used.append(str(camera_id))
 
+            if everyday and (evidence := proposal.metadata.get("alignment_argument_evidence")):
+                trace_events.append(
+                    {
+                        "turn": turn_idx,
+                        "sim_time_s": obs.sim_time_s,
+                        "event": "alignment_argument_evidence",
+                        "attempts": evidence,
+                    }
+                )
+
             wait_info: dict[str, Any] = {}
-            if proposal.is_cloud_call and world_clock is not None:
+            if world_clock is not None and (proposal.is_cloud_call or (everyday and edge_plan)):
                 accounting, refreshed = world_clock.advance_for_remote_call(
                     client,
                     episode_id=episode_id,
@@ -194,7 +227,9 @@ class EmbodiedAgent:
                         TurnRecord(
                             turn_index=turn_idx,
                             sim_time_s=obs.sim_time_s,
-                            action_summary="cloud_request",
+                            action_summary="cloud_request"
+                            if proposal.is_cloud_call
+                            else "edge_request",
                             feedback_summary=accounting.drop_reason or "network_drop",
                             accepted=False,
                             middleware_outcomes=("NETWORK_DROP",),
@@ -239,7 +274,9 @@ class EmbodiedAgent:
                     )
 
             if action.kind == "stop":
-                online_reported_complete = True
+                online_reported_complete = not bool(proposal.metadata.get("planner_failed"))
+                if not online_reported_complete:
+                    failure_reason = str(proposal.metadata.get("parse_error") or "PLAN_REJECTED")
                 trace_events.append(
                     {
                         "turn": turn_idx,
@@ -353,6 +390,9 @@ class EmbodiedAgent:
                     "gripper_open": obs.gripper_open,
                     "accepted": feedback.accepted,
                     "done": feedback.done,
+                    "error_code": feedback.error_code,
+                    "message": feedback.message,
+                    **({"physics_steps": feedback.physics_steps} if everyday else {}),
                     "safety_violation": feedback.safety_violation,
                     "rationale": proposal.rationale,
                     "parse_error": proposal.metadata.get("parse_error"),
@@ -387,6 +427,7 @@ class EmbodiedAgent:
                 )
             )
 
+            recovery_scheduled = False
             if (
                 not feedback.accepted
                 and not feedback.done
@@ -395,6 +436,7 @@ class EmbodiedAgent:
             ):
                 if self._config.replan_on_failure and hasattr(self._planner, "request_replan"):
                     replan_events += 1
+                    recovery_scheduled = True
                     self._planner.request_replan(
                         f"{final_action.skill_name}:{feedback.error_code or feedback.message}"
                     )
@@ -410,6 +452,7 @@ class EmbodiedAgent:
                 elif self._config.local_recovery_enabled and hasattr(self._planner, "queue_retry"):
                     local_retries_used += 1
                     agent_local_recoveries += 1
+                    recovery_scheduled = True
                     self._planner.queue_retry(final_action)
                     trace_events.append(
                         {
@@ -426,6 +469,9 @@ class EmbodiedAgent:
                 break
             if feedback.done:
                 online_reported_complete = True
+                break
+            if everyday and not feedback.accepted and not recovery_scheduled:
+                failure_reason = feedback.error_code or feedback.message or "SKILL_FAILED"
                 break
 
         offline = client.stop_episode(episode_id)
@@ -450,6 +496,19 @@ class EmbodiedAgent:
         else:
             status = "FAILED"
 
+        metrics = offline.native_metrics
+        ft_blocks = int(metrics.get("ft_shield_blocks", 0)) + (
+            shield_mw.ft_shield_blocks if shield_mw is not None else 0
+        )
+        strict = (
+            offline.physical_success
+            and not offline.safety_violation
+            and not bool(metrics.get("mtl_soft_violation"))
+        )
+        if everyday:
+            strict = (
+                strict and online_reported_complete and images_sent_count > 0 and parse_errors == 0
+            )
         return EpisodeResultV1(
             run_id=run_id,
             case_id=case_id,
@@ -492,6 +551,22 @@ class EmbodiedAgent:
                 if offline.native_metrics.get("min_clearance_m") is not None
                 else None
             ),
+            peak_wrist_force_n=float(metrics.get("peak_wrist_force_n", 0.0)),
+            peak_wrist_torque_nm=float(metrics.get("peak_wrist_torque_nm", 0.0)),
+            ft_shield_blocks=ft_blocks,
+            compliance_iterations=int(metrics.get("compliance_iterations", 0)),
+            strict_success=strict,
+            lid_angle_deg=metrics.get("lid_angle_deg"),
+            spill_ratio=metrics.get("spill_ratio"),
+            beads_in_target_ratio=metrics.get("beads_in_target_ratio"),
+            plug_insertion_depth_m=metrics.get("plug_insertion_depth_m"),
+            base_slip_m=metrics.get("base_slip_m"),
+            cloud_prompt_tokens=(
+                int(getattr(self._planner, "cloud_prompt_tokens", 0)) if everyday else None
+            ),
+            cloud_completion_tokens=(
+                int(getattr(self._planner, "cloud_completion_tokens", 0)) if everyday else None
+            ),
             eval_rate_tok_s=(
                 round(
                     completion_tokens / max(1e-6, cloud_wall_s + edge_wall_s),
@@ -503,7 +578,8 @@ class EmbodiedAgent:
             failure_reason=failure_reason or offline.failure_reason,
             provenance=provenance,
             native_metrics={
-                **offline.native_metrics,
+                **metrics,
+                "ft_shield_blocks": ft_blocks,
                 "context_compressions": context_engine.compressions_performed,
                 "parse_errors": parse_errors,
                 "safety_blocks": shield_mw.blocks if shield_mw is not None else 0,

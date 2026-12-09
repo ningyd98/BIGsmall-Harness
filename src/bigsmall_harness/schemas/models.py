@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from bigsmall_harness.core.clock import ClockDomain
 
@@ -152,6 +152,9 @@ class CameraFramePayload(BaseModel):
     calibration_version: str | None = None
 
 
+WristWrench = tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+
+
 class ObservationPayload(BaseModel):
     """Online-only observation surface. Ground-truth fields are structurally excluded."""
 
@@ -170,6 +173,11 @@ class ObservationPayload(BaseModel):
     sensor_status: Literal["VALID", "UNKNOWN", "INVALID"] = "VALID"
     identity_status: Literal["CONFIRMED", "UNKNOWN", "INVALID"] = "CONFIRMED"
     tcp_pose: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    # TCP-frame load on the tool: force (N) followed by torque (N·m). The
+    # primary wrench shares tcp_pose's arm; a second arm uses the secondary field.
+    wrist_wrench_nm: WristWrench | None = None
+    secondary_wrist_wrench_nm: WristWrench | None = None
+    online_spill_ratio: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     gripper_open: bool = True
     gripper_finger_positions_m: tuple[float, float] = (0.04, -0.04)
     estop_engaged: bool = False
@@ -290,6 +298,18 @@ class EpisodeResultV1(BaseModel):
     hold_steps: int = Field(default=0, ge=0)
     render_frames: int = Field(default=0, ge=0)
     min_clearance_m: float | None = Field(default=None, allow_inf_nan=True)
+    peak_wrist_force_n: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    peak_wrist_torque_nm: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    ft_shield_blocks: int = Field(default=0, ge=0)
+    compliance_iterations: int = Field(default=0, ge=0)
+    strict_success: bool | None = None
+    lid_angle_deg: float | None = Field(default=None, allow_inf_nan=False)
+    spill_ratio: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    beads_in_target_ratio: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    plug_insertion_depth_m: float | None = Field(default=None, allow_inf_nan=False)
+    base_slip_m: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    cloud_prompt_tokens: int | None = Field(default=None, ge=0)
+    cloud_completion_tokens: int | None = Field(default=None, ge=0)
     estimated_cost_usd: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     eval_rate_tok_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     peak_vram_gb: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)

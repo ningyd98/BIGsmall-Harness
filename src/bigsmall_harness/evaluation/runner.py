@@ -130,6 +130,8 @@ class AgentPresetConfig(BaseModel):
     enable_gate: bool = True
     enable_recovery: bool = True
     enable_safety_shield: bool = True
+    enable_ft_shield: bool = True
+    enable_compliance: bool = True
     dynamic_servo: bool = False
     adaptive_router: bool = False
     camera_policy: Literal["all", "single_view"] = "all"
@@ -213,6 +215,7 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
             edge_api_key_env=preset.edge_api_key_env,
             dynamic_servo=preset.dynamic_servo,
             adaptive_router=preset.adaptive_router,
+            max_cloud_calls_per_episode=preset.max_cloud_calls,
         )
     return OpenAICompatPlanner(
         model=preset.model,
@@ -273,7 +276,12 @@ def _build_pipeline(preset: AgentPresetConfig, *, seed: int) -> MiddlewarePipeli
             )
         )
     if preset.enable_safety_shield:
-        mws.append(SafetyShieldMiddleware(limits=get_safety_limits(preset.safety_profile)))
+        mws.append(
+            SafetyShieldMiddleware(
+                limits=get_safety_limits(preset.safety_profile),
+                enable_ft_shield=preset.enable_ft_shield,
+            )
+        )
     return MiddlewarePipeline(tuple(mws))
 
 
