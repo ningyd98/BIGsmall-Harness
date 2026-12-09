@@ -577,8 +577,7 @@ class MethodScenePlanner(BasePlanner):
     def _account_plan(self, plan: VisionPlan) -> None:
         """Count only real cloud/edge inference calls; never charge local as cloud."""
         cloud_plan = plan.source == "cloud_vlm" or (
-            plan.source == "route_fallback"
-            and plan.provider not in (None, "rule-v13", "rules")
+            plan.source == "route_fallback" and plan.provider not in (None, "rule-v13", "rules")
         )
         if cloud_plan and plan.calls > 0:
             self._cloud_requests += plan.calls

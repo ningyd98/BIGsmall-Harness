@@ -368,6 +368,15 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                 "control_steps": self._control_steps,
                 "gripper_width_m": round(gripper_width, 5),
                 "perturbation_mode": self._perturbation_mode,
+                "vla_proprio": {
+                    "eef_pos_m": [float(v) for v in raw.get("robot0_eef_pos", [0.0, 0.0, 0.0])],
+                    "eef_quat": [
+                        float(v) for v in raw.get("robot0_eef_quat", [1.0, 0.0, 0.0, 0.0])
+                    ],
+                    "finger_positions_m": [
+                        float(v) for v in raw.get("robot0_gripper_qpos", [0.04, -0.04])
+                    ],
+                },
             },
         )
 
@@ -507,6 +516,14 @@ class LiberoBenchmarkAdapter(EnvAdapter):
                         grip=grip,
                         max_substeps=int(item.get("max_substeps", 12)),
                     )
+                    continue
+                if item.get("raw_action") is not None:
+                    vec = np.asarray(item["raw_action"], dtype=float).reshape(-1)
+                    if vec.size < 7:
+                        vec = np.pad(vec, (0, 7 - vec.size))
+                    self._gripper_cmd = float(vec[6])
+                    repeats = max(1, min(int(item.get("repeats", 1)), 15))
+                    total_steps += self._step_raw_vector(vec[:7], repeats=repeats)
                     continue
                 raw_delta = item.get("delta_pose") or [0.0, 0.0, 0.0]
                 grip = float(item.get("gripper", self._gripper_cmd))
