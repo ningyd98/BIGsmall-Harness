@@ -28,6 +28,8 @@ def state8(observation: ObservationPayload) -> list[float]:
     try:
         from scipy.spatial.transform import Rotation
 
+        if os.environ.get("VLA_QUAT_WXYZ") == "1" and len(quat) == 4:
+            quat = [quat[1], quat[2], quat[3], quat[0]]
         rot = Rotation.from_quat(quat).as_rotvec().tolist()
     except Exception:
         rot = [0.0, 0.0, 0.0]
@@ -107,7 +109,9 @@ def run(mode: str, tasks: int, seed: int) -> dict[str, object]:
         startup_timeout_s=120.0,
     ) as client:
         manifest = client.manifest()
-        instructions = {task.task_id: task.instruction for task in manifest.tasks}
+        instructions = {
+            task.task_id: task.instruction for task in manifest.tasks
+        }
         for task_index in range(tasks):
             task_id = f"libero_spatial:{task_index}"
             episode = f"vla-{mode}-{task_index}-{seed}"
@@ -118,19 +122,10 @@ def run(mode: str, tasks: int, seed: int) -> dict[str, object]:
             started = time.monotonic()
             for _ in range(30):
                 if mode == "raw_vla_openloop":
-                    actions = list(
-                        SmolVLAFastPolicy.predict(
-                            policy,
-                            type(
-                                "R",
-                                (),
-                                {
-                                    "observation": observation,
-                                    "task_text": task_text,
-                                },
-                            )(),
-                        ).action_chunk
-                    )
+                    actions = list(SmolVLAFastPolicy.predict(policy, type("R", (), {
+                        "observation": observation,
+                        "task_text": task_text,
+                    })()).action_chunk)
                 else:
                     result = backend.evaluate(
                         observation=observation,
@@ -167,7 +162,10 @@ def run(mode: str, tasks: int, seed: int) -> dict[str, object]:
             )
     policy.close()
     out = (
-        Path(__file__).resolve().parents[1] / "results" / "v14" / f"libero_vla_{mode}_{tasks}.json"
+        Path(__file__).resolve().parents[1]
+        / "results"
+        / "v14"
+        / f"libero_vla_{mode}_{tasks}.json"
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     summary = {
