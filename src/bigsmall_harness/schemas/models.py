@@ -171,6 +171,7 @@ class ObservationPayload(BaseModel):
     identity_status: Literal["CONFIRMED", "UNKNOWN", "INVALID"] = "CONFIRMED"
     tcp_pose: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     gripper_open: bool = True
+    gripper_finger_positions_m: tuple[float, float] = (0.04, -0.04)
     estop_engaged: bool = False
     cameras: tuple[CameraFramePayload, ...] = ()
     active_effects: dict[str, bool] = Field(default_factory=dict)

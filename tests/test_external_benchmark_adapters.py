@@ -60,3 +60,34 @@ def test_unavailable_runtime_is_explicit() -> None:
             adapter.start_episode(task_id="PickCube-v1", seed=0, episode_id="x")
         except RuntimeError as exc:
             assert "unavailable" in str(exc)
+
+
+def test_maniskill_rgbd_pd_zero_gt_deprojection() -> None:
+    from bigsmall_harness.skills.maniskill_rgbd_pd import ManiSkillRGBDPDPolicy
+
+    rgb = np.zeros((32, 32, 3), dtype=np.uint8)
+    rgb[14:18, 14:18, 0] = 220
+    depth_m = np.full((32, 32), 0.5, dtype=np.float32)
+
+    class DepthFakeEnv(FakeManiSkillEnv):
+        def __init__(self, task_id, seed, camera_size):
+            super().__init__(task_id, seed, camera_size)
+            self.observation = {
+                "rgb": rgb,
+                "depth_m": depth_m,
+                "intrinsics": (32.0, 32.0, 16.0, 16.0),
+                "camera_to_world": tuple(np.eye(4).reshape(-1).tolist()),
+                "task_goal_xyz_m": [0.05, 0.0, 0.2],
+                "sim_time_s": 0.0,
+                "tcp_pose": (0.0, 0.0, 0.3, 0.0, 0.0, 0.0),
+                "gripper_open": True,
+            }
+
+    adapter = ManiSkillBenchmarkAdapter(env_factory=DepthFakeEnv, camera_size=32)
+    obs = adapter.start_episode(task_id="PickCube-v1", seed=0, episode_id="m-rgbd")
+    policy = ManiSkillRGBDPDPolicy()
+    act = policy.propose(obs)
+    assert policy.red_pixels == 16
+    assert policy.cube_est is not None
+    assert act.kind == "directional_delta"
+    assert act.delta_pose is not None

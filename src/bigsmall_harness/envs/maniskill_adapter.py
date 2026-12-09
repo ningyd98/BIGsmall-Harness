@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 from collections.abc import Callable
+from io import BytesIO
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from bigsmall_harness.envs.base import EnvAdapter, OfflineEvaluation
 from bigsmall_harness.envs.maniskill_wrapper import ManiSkillGymEnv
@@ -49,7 +52,7 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
         return BenchmarkManifestV1(
             benchmark="maniskill3",
             benchmark_version="3.0.0-protocol",
-            adapter_version="1.4.0",
+            adapter_version="1.4.1",
             transport="subprocess",
             runtime_profile="maniskill3",
             clock_domain="SIM_TIME_V1",
@@ -57,14 +60,14 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
             resources=ResourceSpec(gpus=1, cpus=2.0, memory_mb=8192, startup_timeout_s=120.0),
             capabilities=CapabilitiesSpec(
                 action_schema={"type": "object", "properties": {"kind": {"type": "string"}}},
-                observation_channels=("base_rgb", "wrist_rgb", "proprio"),
+                observation_channels=("base_rgb", "base_depth", "proprio"),
             ),
             tasks=tuple(
                 BenchmarkTaskSpec(
                     task_id=task,
                     seeds=(0, 1, 2),
                     instruction=f"ManiSkill3 {task}",
-                    max_steps=200,
+                    max_steps=50,
                     native={"task": task},
                 )
                 for task in _TASKS
@@ -94,26 +97,48 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
         rgb = np.asarray(
             raw.get("rgb", np.zeros((self._camera_size, self._camera_size, 3))), dtype=np.uint8
         )
-        from io import BytesIO
-
-        from PIL import Image
-
         image = Image.fromarray(rgb, mode="RGB")
         buffer = BytesIO()
         image.save(buffer, format="PNG")
-        import base64
+
+        depth_b64: str | None = None
+        depth_m = raw.get("depth_m")
+        if depth_m is not None:
+            d_arr = np.asarray(depth_m, dtype=np.float32)
+            depth_b64 = base64.b64encode(d_arr.tobytes()).decode("ascii")
+
+        intrinsics_raw = raw.get("intrinsics")
+        if intrinsics_raw is not None and len(intrinsics_raw) == 4:
+            intrinsics = (
+                float(intrinsics_raw[0]),
+                float(intrinsics_raw[1]),
+                float(intrinsics_raw[2]),
+                float(intrinsics_raw[3]),
+            )
+        else:
+            intrinsics = (200.0, 200.0, image.width / 2.0, image.height / 2.0)
+
+        cam2world_raw = raw.get("camera_to_world")
+        if cam2world_raw is not None and len(cam2world_raw) == 16:
+            cam2world = tuple(float(v) for v in cam2world_raw)
+        else:
+            cam2world = tuple(np.eye(4).reshape(-1).tolist())
 
         camera = CameraFramePayload(
             camera_id="base_rgb",
             width=image.width,
             height=image.height,
-            intrinsics=(200.0, 200.0, image.width / 2.0, image.height / 2.0),
-            camera_to_world=tuple(np.eye(4).reshape(-1).tolist()),
+            intrinsics=intrinsics,
+            camera_to_world=cam2world,
             rgb_png_base64=base64.b64encode(buffer.getvalue()).decode("ascii"),
+            depth_float32_base64=depth_b64,
         )
         tcp = tuple(float(v) for v in raw.get("tcp_pose", (0.0,) * 6))
         if len(tcp) != 6:
             tcp = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        metadata: dict[str, Any] = {"available_cameras": ["base_rgb"], "online_entities": {}}
+        if raw.get("task_goal_xyz_m") is not None:
+            metadata["task_goal_xyz_m"] = [float(v) for v in raw["task_goal_xyz_m"][:3]]
         return ObservationPayload(
             observation_id=f"{self._episode_id}-obs-{self._step_index}",
             episode_id=self._episode_id or "uninitialized",
@@ -124,7 +149,7 @@ class ManiSkillBenchmarkAdapter(EnvAdapter):
             tcp_pose=(tcp[0], tcp[1], tcp[2], tcp[3], tcp[4], tcp[5]),
             gripper_open=bool(raw.get("gripper_open", True)),
             cameras=(camera,),
-            metadata={"available_cameras": ["base_rgb"], "online_entities": {}},
+            metadata=metadata,
         )
 
     def observe(self) -> ObservationPayload:

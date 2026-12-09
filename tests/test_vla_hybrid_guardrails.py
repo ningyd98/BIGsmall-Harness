@@ -99,3 +99,35 @@ def test_low_confidence_defers() -> None:
     result = backend.evaluate(observation=o, world_state=world(o), task_text="pick")
     assert result.g3 == "REJECT"
     assert "low_confidence" in result.reasons
+
+
+def test_action_chunk_bounds_and_g3_trim() -> None:
+    chunks = tuple(
+        ActionPayload(
+            action_id=f"c-{i}",
+            kind="action_chunk",
+            chunk=({"raw_action": [0.1, -0.1, 0.2, 0.0, 0.0, 0.0, -1.0], "repeats": 1},),
+        )
+        for i in range(10)
+    )
+    policy = FakePolicy(PolicyStepOutput(action_chunk=chunks, confidence=0.9))
+    backend = VLASkillBackend(policy, max_chunk=10, observation_ttl_s=0.4)
+    o = obs()
+    res = backend.evaluate(
+        observation=o, world_state=world(o), task_text="pick", observation_age_s=0.25
+    )
+    assert res.g3 == "ACCEPT"
+    assert "g3_horizon_trimmed" in res.reasons
+    assert len(res.accepted_actions) == 5
+
+    bad_chunk = ActionPayload(
+        action_id="bad-c",
+        kind="action_chunk",
+        chunk=({"raw_action": [9.9, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], "repeats": 1},),
+    )
+    bad_backend = VLASkillBackend(
+        FakePolicy(PolicyStepOutput(action_chunk=(bad_chunk,), confidence=0.9))
+    )
+    bad_res = bad_backend.evaluate(observation=o, world_state=world(o), task_text="pick")
+    assert bad_res.g3 == "REJECT"
+    assert "raw_action_out_of_bounds" in bad_res.reasons

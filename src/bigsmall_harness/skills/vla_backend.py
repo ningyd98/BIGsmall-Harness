@@ -35,7 +35,7 @@ class VLASkillBackend:
     """Wrap an arbitrary FastPolicy with non-pausing guardrails.
 
     The backend is a policy adapter, not an environment adapter: it never reads
-    simulator qpos/qvel/xpos or object-ID contact state.
+    simulator object poses or contact IDs.
     """
 
     def __init__(
@@ -43,12 +43,13 @@ class VLASkillBackend:
         policy: FastPolicy,
         *,
         mode: VlaMode = "hybrid_vla_bigsmall",
-        max_chunk: int = 8,
+        max_chunk: int = 10,
         confidence_threshold: float = 0.35,
         observation_ttl_s: float = 0.75,
         workspace_min: tuple[float, float, float] = (-0.65, -0.65, 0.02),
         workspace_max: tuple[float, float, float] = (0.85, 0.65, 1.25),
         max_delta_m: float = 0.08,
+        max_raw_action_abs: float = 1.05,
     ) -> None:
         if max_chunk < 1 or max_chunk > 256:
             raise ValueError("max_chunk 必须在 [1, 256]")
@@ -60,6 +61,7 @@ class VLASkillBackend:
         self.workspace_min = workspace_min
         self.workspace_max = workspace_max
         self.max_delta_m = max_delta_m
+        self.max_raw_action_abs = max_raw_action_abs
         self._ledger = _Ledger()
         self._action_ledger = CompletedActionLedger()
 
@@ -81,6 +83,24 @@ class VLASkillBackend:
             for value, low, high in zip(point, self.workspace_min, self.workspace_max, strict=True)
         )
 
+    def _valid_action_chunk(self, action: ActionPayload) -> tuple[bool, str | None]:
+        if not action.chunk:
+            return False, "empty_action_chunk"
+        for item in action.chunk:
+            raw_vec = item.get("raw_action")
+            if raw_vec is not None:
+                values = [float(v) for v in raw_vec]
+                if len(values) < 7:
+                    return False, "invalid_raw_action_dim"
+                if any(not math.isfinite(v) or abs(v) > self.max_raw_action_abs for v in values):
+                    return False, "raw_action_out_of_bounds"
+            delta = item.get("delta_pose")
+            if delta is not None:
+                norm = math.sqrt(sum(float(v) ** 2 for v in delta))
+                if not math.isfinite(norm) or norm > self.max_delta_m:
+                    return False, "delta_out_of_bounds"
+        return True, None
+
     def evaluate(
         self,
         *,
@@ -88,6 +108,7 @@ class VLASkillBackend:
         world_state: WorldState,
         task_text: str,
         goal: PolicyGoal | None = None,
+        observation_age_s: float = 0.0,
     ) -> VLAHybridResult:
         if observation.estop_engaged or observation.sensor_status != "VALID":
             return VLAHybridResult(
@@ -114,8 +135,23 @@ class VLASkillBackend:
             return VLAHybridResult(self.mode, actions, "BYPASSED", "BYPASSED", "BYPASSED")
         if not actions:
             return VLAHybridResult(self.mode, (), "REJECT", "BLOCKED", "ALLOW", ("empty_chunk",))
-        if len(actions) > self.max_chunk:
-            actions = actions[: self.max_chunk]
+        reasons: list[str] = []
+        if observation_age_s > self.observation_ttl_s:
+            return VLAHybridResult(
+                self.mode,
+                (),
+                "DEFER",
+                "BLOCKED",
+                "ALLOW",
+                ("observation_ttl_exceeded",),
+                output.confidence,
+            )
+        effective_max = self.max_chunk
+        if observation_age_s > 0.5 * self.observation_ttl_s:
+            effective_max = max(2, self.max_chunk // 2)
+            reasons.append("g3_horizon_trimmed")
+        if len(actions) > effective_max:
+            actions = actions[:effective_max]
         if output.confidence < self.confidence_threshold:
             return VLAHybridResult(
                 self.mode, (), "REJECT", "BLOCKED", "ALLOW", ("low_confidence",), output.confidence
@@ -126,15 +162,20 @@ class VLASkillBackend:
                 self.mode, (), "DEFER", "BLOCKED", "ALLOW", ("stale_policy_observation",)
             )
         accepted: list[ActionPayload] = []
-        reasons: list[str] = []
         for action in actions:
-            if action.kind not in ("directional_delta", "eef_pose", "hold", "stop"):
+            if action.kind not in ("directional_delta", "eef_pose", "action_chunk", "hold", "stop"):
                 reasons.append("unsupported_fast_action")
                 continue
             if action.kind == "directional_delta" and action.delta_pose is not None:
                 norm = math.sqrt(sum(float(value) ** 2 for value in action.delta_pose))
                 if norm > self.max_delta_m:
                     reasons.append("delta_out_of_bounds")
+                    continue
+            if action.kind == "action_chunk":
+                ok_chunk, err = self._valid_action_chunk(action)
+                if not ok_chunk:
+                    if err is not None:
+                        reasons.append(err)
                     continue
             if not self._in_workspace(action):
                 reasons.append("workspace_violation")

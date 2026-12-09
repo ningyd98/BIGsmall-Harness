@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local SmolVLA-LIBERO HTTP service on 18766 (zero cloud)."""
+"""Local SmolVLA-LIBERO HTTP service on 18766 (zero cloud, official LeRobot 0.4.4 processors)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ class PredictRequest(BaseModel):
     images: list[str]
     state: list[float]
     task: str
+    n_steps: int = 10
 
 
 def _load() -> None:
@@ -62,28 +63,38 @@ def _load() -> None:
 
 def _image(data: str) -> torch.Tensor:
     raw = base64.b64decode(data)
-    image = Image.open(io.BytesIO(raw)).convert("RGB").resize((256, 256))
+    image = Image.open(io.BytesIO(raw)).convert("RGB")
+    if image.size != (256, 256):
+        image = image.resize((256, 256))
     array = np.asarray(image, dtype=np.float32) / 255.0
-    return torch.from_numpy(array).permute(2, 0, 1)[None, None, :, :, :]
+    # Official 4D [B=1, C=3, H=256, W=256] tensor matching lerobot_eval
+    return torch.from_numpy(array).permute(2, 0, 1).unsqueeze(0)
 
 
 @app.get("/health")
 def health() -> dict[str, object]:
+    _load()
+    vram_mb = (
+        round(torch.cuda.memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0
+    )
+    peak_vram_mb = (
+        round(torch.cuda.max_memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0
+    )
     return {
         "ok": policy is not None,
         "model": str(MODEL_DIR),
         "device": "cuda" if torch.cuda.is_available() else "cpu",
-        "vram_mb": (
-            round(torch.cuda.memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0
-        ),
-        "uptime_s": round(time.time() - started, 2) if started else 0,
+        "vram_mb": vram_mb,
+        "peak_vram_mb": peak_vram_mb,
+        "uptime_s": round(time.time() - started, 2) if started else 0.0,
     }
 
 
 @app.post("/reset")
 def reset() -> dict[str, object]:
-    if policy is not None:
-        policy.reset()
+    _load()
+    assert policy is not None
+    policy.reset()
     return {"ok": True}
 
 
@@ -91,14 +102,16 @@ def reset() -> dict[str, object]:
 def predict(request: PredictRequest) -> dict[str, object]:
     _load()
     assert policy is not None and pre is not None and post is not None
+    t0 = time.monotonic()
     images = [_image(item) for item in request.images]
     if len(images) == 1:
         images.append(images[0])
+    # Official LeRobot LIBERO keys (mapped via policy_preprocessor rename_map -> camera1/camera2)
     batch = {
-        "observation.images.camera1": images[0],
-        "observation.images.camera2": images[1],
-        "observation.state": torch.tensor(request.state, dtype=torch.float32)[None, None, :],
-        "task": [request.task],
+        "observation.images.image": images[0],
+        "observation.images.image2": images[1],
+        "observation.state": torch.tensor(request.state, dtype=torch.float32).unsqueeze(0),
+        "task": request.task,
     }
     processed = pre(batch)
     with torch.inference_mode():
@@ -110,7 +123,17 @@ def predict(request: PredictRequest) -> dict[str, object]:
     values = np.asarray(values)
     if values.ndim == 3:
         values = values[0]
-    return {"actions": values[:10].tolist(), "shape": list(values.shape)}
+    n_steps = max(1, min(int(request.n_steps), int(values.shape[0])))
+    inference_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    peak_vram_mb = (
+        round(torch.cuda.max_memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0
+    )
+    return {
+        "actions": values[:n_steps].tolist(),
+        "shape": list(values.shape),
+        "inference_ms": inference_ms,
+        "peak_vram_mb": peak_vram_mb,
+    }
 
 
 @app.post("/shutdown")
@@ -119,4 +142,4 @@ def shutdown() -> dict[str, object]:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=18766, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=18766, log_level="warning")
