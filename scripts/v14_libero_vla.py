@@ -107,7 +107,7 @@ def run(mode: str, tasks: int, seed: int) -> dict[str, object]:
     rows = []
     with SubprocessBenchmarkHost(
         "bigsmall_harness.envs.libero_adapter:LiberoBenchmarkAdapter",
-        adapter_kwargs={"suite": "libero_spatial", "camera_size": 128, "max_tasks": tasks},
+        adapter_kwargs={"suite": "libero_spatial", "camera_size": 360, "max_tasks": tasks},
         python_executable=py_exe,
         extra_env=extra_env,
         startup_timeout_s=120.0,
