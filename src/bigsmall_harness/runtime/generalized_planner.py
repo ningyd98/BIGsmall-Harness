@@ -370,7 +370,9 @@ class MethodScenePlanner(BasePlanner):
         self.dynamic_servo = dynamic_servo
         self.adaptive_router = adaptive_router
         self._router = AdaptiveRouterPolicy() if adaptive_router else None
+        self._max_cloud_calls_per_episode = 1 if adaptive_router else None
         self._route_tier: str | None = None
+        self._route_bimanual = False
         self._route_reason = "static"
         self._route_escalated = False
         self.method = method
@@ -572,6 +574,20 @@ class MethodScenePlanner(BasePlanner):
         rationale = str(parsed.get("rationale", ""))
         return (actions if isinstance(actions, list) else None), None, rationale
 
+    def _account_plan(self, plan: VisionPlan) -> None:
+        """Count only real cloud/edge inference calls; never charge local as cloud."""
+        cloud_plan = plan.source == "cloud_vlm" or (
+            plan.source == "route_fallback"
+            and plan.provider not in (None, "rule-v13", "rules")
+        )
+        if cloud_plan and plan.calls > 0:
+            self._cloud_requests += plan.calls
+            self._cloud_wall_s += plan.wall_s
+            self._last_cloud_sim_s = 0.0
+        elif plan.source == "edge_vlm":
+            self._edge_requests += plan.calls
+            self._edge_wall_s += plan.wall_s
+
     def _request(
         self,
         *,
@@ -595,8 +611,14 @@ class MethodScenePlanner(BasePlanner):
                 )
                 decision = self._router.decide_initial(features)
                 self._route_tier = decision.tier
+                self._route_bimanual = features.bimanual_coupling
                 self._route_reason = decision.reason
-            if self._route_tier == "local" and self._edge is not None:
+            if (
+                self._max_cloud_calls_per_episode is not None
+                and self._cloud_requests >= self._max_cloud_calls_per_episode
+            ):
+                client = self._edge
+            elif self._route_tier == "local" and self._edge is not None:
                 client = self._edge
             else:
                 client = self._cloud or self._edge
@@ -692,7 +714,7 @@ class MethodScenePlanner(BasePlanner):
                 and self._route_tier == "local"
                 and self._edge is not None
                 and self._cloud is not None
-                and scene_id not in {"S-D1", "S-D2", "S-D3"}
+                and not self._route_bimanual
             ):
                 self._route_tier = "cloud"
                 self._route_reason = f"local_validation_escalation:{error}"
@@ -774,13 +796,7 @@ class MethodScenePlanner(BasePlanner):
         self._last_provider = plan.provider
         self._prompt_tokens += plan.prompt_tokens
         self._completion_tokens += plan.completion_tokens
-        if self._cloud is not None and plan.calls > 0:
-            self._cloud_requests += plan.calls
-            self._cloud_wall_s += plan.wall_s
-            self._last_cloud_sim_s = 0.0
-        if plan.source == "edge_vlm":
-            self._edge_requests += plan.calls
-            self._edge_wall_s += plan.wall_s
+        self._account_plan(plan)
         self._last_failure = plan.error
         self._pending_call = {
             "cloud": plan.source == "cloud_vlm",
@@ -882,12 +898,7 @@ class MethodScenePlanner(BasePlanner):
                 self._last_provider = plan.provider
                 self._prompt_tokens += plan.prompt_tokens
                 self._completion_tokens += plan.completion_tokens
-                if plan.source == "cloud_vlm":
-                    self._cloud_requests += plan.calls
-                    self._cloud_wall_s += plan.wall_s
-                elif plan.source == "edge_vlm":
-                    self._edge_requests += plan.calls
-                    self._edge_wall_s += plan.wall_s
+                self._account_plan(plan)
                 self._last_cloud_sim_s = observation.sim_time_s
                 item = plan.actions[0]
                 self._last_failure = plan.error

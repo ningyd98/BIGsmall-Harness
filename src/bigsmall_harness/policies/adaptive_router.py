@@ -90,8 +90,13 @@ class AdaptiveRouterPolicy:
             re.search(r"(左|右|上|下|旁|相对|旁边|上面|下面|left|right|above|below|next to)", text)
         )
         negation = bool(re.search(r"(不要|除了|不|别|not|except|without|instead)", text))
-        bimanual = scene_id.startswith("S-D") or bool(
-            re.search(r"(双臂|双手|同时抓|bimanual|both arms|dual-arm)", text)
+        del scene_id  # routing is feature-based, never scene-ID based
+        metadata = getattr(observation, "metadata", {}) or {}
+        arms = metadata.get("arms", ())
+        bimanual = (
+            metadata.get("scene_family") == "dual_arm"
+            or (isinstance(arms, (list, tuple)) and len(arms) >= 2)
+            or bool(re.search(r"(双臂|双手|同时抓|bimanual|both arms|dual-arm)", text))
         )
         complexity = 0.0
         complexity += 0.35 if multi_step else 0.0

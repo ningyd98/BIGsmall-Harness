@@ -23,7 +23,7 @@ dynamic_servo: true
 adaptive_router: true
 camera_policy: all
 moka_overlay: true
-replan_on_failure: true
+replan_on_failure: false
 edge_backend: ollama
 edge_model: qwen3-vl-candidate:4b-instruct
 edge_base_url: http://127.0.0.1:11434/v1
