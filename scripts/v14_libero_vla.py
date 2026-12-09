@@ -41,7 +41,7 @@ def images(observation: ObservationPayload) -> list[str]:
     raw = [camera.rgb_png_base64 for camera in observation.cameras if camera.rgb_png_base64]
     if os.environ.get("VLA_SWAP") == "1":
         raw = list(reversed(raw))
-    if os.environ.get("VLA_FLIP") == "1":
+    if os.environ.get("VLA_FLIP") == "1" or os.environ.get("VLA_FLIP_H") == "1":
         import base64
         import io
 
@@ -49,7 +49,11 @@ def images(observation: ObservationPayload) -> list[str]:
 
         flipped = []
         for item in raw:
-            image = Image.open(io.BytesIO(base64.b64decode(item))).rotate(180)
+            image = Image.open(io.BytesIO(base64.b64decode(item)))
+            if os.environ.get("VLA_FLIP_H") == "1":
+                image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            else:
+                image = image.rotate(180)
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
             flipped.append(base64.b64encode(buffer.getvalue()).decode())
