@@ -75,8 +75,11 @@ def freeze_directory_sha256(
     root = target_dir.resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"directory not found: {root}")
+    manifest_path = output_manifest.resolve() if output_manifest is not None else None
     entries: dict[str, str] = {}
     for file_path in sorted(p for p in root.rglob("*") if p.is_file()):
+        if file_path == manifest_path:
+            continue
         rel = file_path.relative_to(root).as_posix()
         h = hashlib.sha256()
         with file_path.open("rb") as fh:

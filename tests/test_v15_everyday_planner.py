@@ -107,6 +107,8 @@ def test_local_full_plan_sends_rgb_and_preserves_optional_close(
     prompt = json.loads(content[0]["text"])
     assert prompt["ordered_remaining_skills"] == completed
     assert "HINGE_CLOSE_ARC" in prompt["available_skills"]
+    assert prompt["mode"] == "full_plan"
+    assert "response_example" not in prompt
     images = [item["image_url"]["url"] for item in content if item["type"] == "image_url"]
     assert len(images) == 1
     encoded = images[0].removeprefix("data:image/jpeg;base64,")
@@ -150,6 +152,56 @@ def test_invalid_everyday_plan_stops_and_accounts_both_local_attempts(
     assert planner.cloud_requests == planner.cloud_prompt_tokens == 0
 
 
+@pytest.mark.parametrize(
+    ("scene", "skill", "instruction"),
+    [
+        ("S-F2", "GRASP_HANDLE", "握住水壶的绿色把手，将液珠倒入青色杯内。"),
+        ("S-F3", "PICK_PLUG", "拿起插头，将其插入空闲插槽。"),
+        ("S-F1b", "STABILIZE_BASE", "稳定底座，将笔记本盖板翻开到约 105 度。"),
+        ("S-F2b", "STABILIZE_BASE", "稳定底座，将水壶液珠倒入青色杯内。"),
+        ("S-F3b", "STABILIZE_BASE", "稳定底座，将插头插入空闲插槽。"),
+    ],
+)
+def test_everyday_next_only_shows_exact_reply_for_parameterless_skill(
+    monkeypatch: pytest.MonkeyPatch, scene: str, skill: str, instruction: str
+) -> None:
+    step = _step(skill)
+    requests: list[dict[str, Any]] = []
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        requests.append(kwargs["json"])
+        return _response(url, [step])
+
+    monkeypatch.setattr(httpx, "post", post)
+    planner = MethodScenePlanner(
+        method="local-synchronous",
+        use_cloud=False,
+        cloud_policy="every_turn",
+        edge_backend="ollama",
+    )
+    output = planner.propose(
+        instruction=instruction,
+        observation=_rgb_observation(scene),
+        history={"completed_steps": []},
+        step_index=0,
+    )
+    assert output.action.skill_name == skill and output.action.params == {}
+    assert planner.edge_requests == len(requests) == 1
+    assert planner.cloud_requests == 0
+    content = requests[0]["messages"][1]["content"]
+    prompt = json.loads(content[0]["text"])
+    assert prompt["mode"] == "next_action_only"
+    assert prompt["ordered_remaining_skills"] == [skill]
+    assert prompt.get("response_example") == {"steps": [step]}
+    assert 'Keep "params" as the empty object {}' in prompt["rule"]
+    assert "The skill resolves the target geometry" in prompt["rule"]
+    assert "marker IDs" in prompt["rule"]
+    assert "Do not include arm, coordinates, or any extra fields" in prompt["rule"]
+    assert "opening angle" not in prompt["rule"]
+    assert "free slot" not in prompt["rule"]
+    assert content[1]["type"] == "image_url"
+
+
 def test_every_turn_cloud_plan_is_strictly_next_only_even_on_first_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -182,6 +234,9 @@ def test_every_turn_cloud_plan_is_strictly_next_only_even_on_first_turn(
     assert all(prompt["mode"] == "next_action_only" for prompt in prompts)
     assert prompts[0]["ordered_remaining_skills"] == ["PICK_PLUG"]
     assert prompts[1]["ordered_remaining_skills"] == ["PRE_ALIGN_SOCKET"]
+    assert 'The only "params" key is "slot"' in prompts[1]["rule"]
+    assert all(slot in prompts[1]["rule"] for slot in ("slot_a", "slot_b"))
+    assert "opening angle" not in prompts[1]["rule"]
 
 
 def test_adaptive_paid_cap_counts_invalid_attempt_and_prevents_repair(

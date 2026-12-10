@@ -157,6 +157,7 @@ class EvalMatrixSpec(BaseModel):
     tasks: tuple[str, ...] = ()
     seeds: tuple[int, ...] = ()
     agents: tuple[str, ...] = Field(min_length=1)
+    tasks_by_agent: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,11 @@ def load_eval_matrix(path: Path) -> tuple[EvalMatrixSpec, tuple[AgentPresetConfi
                 from_matrix if from_matrix.is_file() else (default_repo_root() / rel).resolve()
             )
         presets.append(load_agent_preset(candidate))
+    for agent_id, tasks in spec.tasks_by_agent.items():
+        if agent_id not in {preset.agent_id for preset in presets}:
+            raise ValueError(f"unknown agent in matrix task scope: {agent_id}")
+        if not tasks or (spec.tasks and not set(tasks) <= set(spec.tasks)):
+            raise ValueError(f"invalid task scope for matrix agent: {agent_id}")
     return spec, tuple(presets)
 
 
@@ -353,6 +359,7 @@ class HarnessEvalRunner:
         presets: tuple[AgentPresetConfig, ...],
         task_filter: set[str] | None = None,
         seed_filter: set[int] | None = None,
+        tasks_by_agent: dict[str, tuple[str, ...]] | None = None,
         resume_from: str | None = None,
     ) -> list[PlannedCase]:
         client, host = self._open_client(benchmark)
@@ -379,8 +386,11 @@ class HarnessEvalRunner:
         manifest_sha = manifest.canonical_sha256()
         for preset in presets:
             cfg_sha = preset.config_sha256()
+            scoped_tasks = (tasks_by_agent or {}).get(preset.agent_id)
             for task in manifest.tasks:
                 if task_filter and task.task_id not in task_filter:
+                    continue
+                if scoped_tasks is not None and task.task_id not in scoped_tasks:
                     continue
                 for seed in task.seeds:
                     if seed_filter and seed not in seed_filter:
@@ -417,6 +427,7 @@ class HarnessEvalRunner:
         presets: tuple[AgentPresetConfig, ...],
         task_filter: set[str] | None = None,
         seed_filter: set[int] | None = None,
+        tasks_by_agent: dict[str, tuple[str, ...]] | None = None,
         resume_from: str | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
@@ -425,6 +436,7 @@ class HarnessEvalRunner:
             presets=presets,
             task_filter=task_filter,
             seed_filter=seed_filter,
+            tasks_by_agent=tasks_by_agent,
             resume_from=resume_from,
         )
         transport = self._effective_transport(benchmark)

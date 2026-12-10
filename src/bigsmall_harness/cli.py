@@ -253,9 +253,11 @@ def _handle_bench(args: argparse.Namespace) -> int:
         adapter_kwargs: dict[str, Any] = json.loads(args.adapter_kwargs_json)
         task_filter: set[str] | None = set(args.task) if args.task else None
         seed_filter: set[int] | None = set(args.seed) if args.seed else None
+        tasks_by_agent: dict[str, tuple[str, ...]] | None = None
 
         if args.agent_matrix is not None:
             matrix_spec, presets = load_eval_matrix(args.agent_matrix)
+            tasks_by_agent = matrix_spec.tasks_by_agent
             benchmark = benchmark or matrix_spec.benchmark
             transport = transport or matrix_spec.transport
             merged_kwargs = dict(matrix_spec.adapter_kwargs)
@@ -286,6 +288,7 @@ def _handle_bench(args: argparse.Namespace) -> int:
             presets=presets,
             task_filter=task_filter,
             seed_filter=seed_filter,
+            tasks_by_agent=tasks_by_agent,
             resume_from=args.resume_from,
             dry_run=args.dry_run,
         )

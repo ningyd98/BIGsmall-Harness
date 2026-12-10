@@ -41,6 +41,7 @@ from bigsmall_harness.schemas.scene_spec import (
 
 if TYPE_CHECKING:
     from bigsmall_harness.envs.generalized_mujoco.everyday_suite import EverydayContactSuite
+    from bigsmall_harness.envs.generalized_mujoco.runtime import WristTelemetryObserver
 
 _SINGLE_SEED_RANGES: dict[str, tuple[int, int]] = {
     "S-A1": (2026128100, 20),
@@ -229,6 +230,11 @@ class GeneralizedMujocoAdapter(EnvAdapter):
         self._instruction = built.spec.instruction
         self._context_hash = stable_context_hash(task_id, self._seed, episode_id)
         return self.observe()
+
+    def set_wrist_telemetry_observer(self, observer: WristTelemetryObserver | None) -> None:
+        if self._runtime is None:
+            raise RuntimeError("episode not started")
+        self._runtime.set_wrist_telemetry_observer(observer)
 
     def _refresh_online_frame(self) -> Any:
         self.observe()
@@ -421,7 +427,12 @@ class GeneralizedMujocoAdapter(EnvAdapter):
             elif fault_type == "COMPOUND_FAULT":
                 self._runtime._compound_fault_pending = True  # noqa: SLF001
             elif self._everyday_suite is not None:
-                self._everyday_suite.inject_fault(fault_type)
+                during_pour = (
+                    fault_type.upper() == "CUP_SHIFT" and parameters.get("during_pour") is True
+                )
+                self._everyday_suite.inject_fault(fault_type, during_pour=during_pour)
+                if during_pour:
+                    return {"applied": False, "queued": True, "fault_type": fault_type}
             else:
                 raise ValueError(f"不支持的泛化场景故障 {fault_type}")
             return {"applied": True, "fault_type": fault_type}

@@ -28,6 +28,8 @@ from bigsmall_harness.schemas import CameraFramePayload
 from bigsmall_harness.schemas.models import WristWrench
 from bigsmall_harness.schemas.scene_spec import EVERYDAY_SCENE_IDS
 
+type WristTelemetryObserver = Callable[[float, WristWrench, WristWrench | None], None]
+
 
 @dataclass(frozen=True)
 class RenderedCamera:
@@ -221,6 +223,9 @@ class SceneRuntime:
             for arm, site_id in built.arm_sites.items()
         }
         self._wrist_active = False
+        self._wrist_telemetry_observer: WristTelemetryObserver | None = None
+        self._wrist_telemetry_interval_steps = 1
+        self._next_wrist_telemetry_step = 0
         self._wrist_alpha = -math.expm1(-float(self.model.opt.timestep) / 0.02)
         self._peak_wrist_force_n = 0.0
         self._peak_wrist_torque_nm = 0.0
@@ -370,6 +375,12 @@ class SceneRuntime:
         """Update a bracing arm before the next physics step, including during holds."""
         self._support_step_hook = hook
 
+    def set_wrist_telemetry_observer(self, observer: WristTelemetryObserver | None) -> None:
+        """Opt in to filtered wrist samples every 50 ms of simulation time."""
+        self._wrist_telemetry_observer = observer
+        self._wrist_telemetry_interval_steps = max(1, round(0.05 / float(self.model.opt.timestep)))
+        self._next_wrist_telemetry_step = self.mj_step_count + 1
+
     def _sample_wrist_sensors(self) -> None:
         for arm, sensor in self._wrist_sensors.items():
             sensor.load = sensor.measured_load(self.model, self.data) - sensor.tare
@@ -386,6 +397,7 @@ class SceneRuntime:
             mujoco.mj_step(self.model, self.data, nstep=steps)
             self.mj_step_count += steps
             return steps
+        observer = self._wrist_telemetry_observer
         for count in range(1, steps + 1):
             if self._everyday_scene and self._environment_step_hook is not None:
                 self._environment_step_hook()
@@ -394,6 +406,16 @@ class SceneRuntime:
             mujoco.mj_step(self.model, self.data)
             self.mj_step_count += 1
             self._sample_wrist_sensors()
+            if observer is not None and self.mj_step_count >= self._next_wrist_telemetry_step:
+                self._next_wrist_telemetry_step = (
+                    self.mj_step_count + self._wrist_telemetry_interval_steps
+                )
+                dual = self.dual
+                observer(
+                    float(self.data.time),
+                    self.wrist_wrench("left" if dual else "single"),
+                    self.wrist_wrench("right") if dual else None,
+                )
             if self._monitor_dual_arm:
                 self.current_arm_clearance_m = self.min_arm_capsule_distance()
                 self.min_clearance_m = min(self.min_clearance_m, self.current_arm_clearance_m)

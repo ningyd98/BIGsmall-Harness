@@ -310,6 +310,43 @@ def _plan_prompt(
                 {"skill": "ALIGN_SPOUT", "params": {"target_color": color}}
                 for color in ("cyan", "orange")
             ]
+        rule = (
+            'Return a JSON object with "steps", an array of '
+            '{"skill": "NAME", "params": {}}. '
+            "Return exactly the ordered skills shown, once each, with their required "
+            "parameters. Derive the numeric opening angle from the task. For socket "
+            "alignment, use the images and occupancy estimates to choose the free slot. "
+            'If uncertain, return {"steps":[]}.'
+        )
+        if next_only and requested:
+            skill = requested[0]
+            params_rule = {
+                "HINGE_OPEN_ARC": (
+                    'The only "params" key is "target_angle_deg", a JSON number. '
+                    "Use the opening angle requested in the task."
+                ),
+                "PRE_ALIGN_SOCKET": (
+                    'The only "params" key is "slot". Choose "slot_a" or "slot_b" '
+                    "using the images and occupancy estimates to identify the free slot."
+                ),
+                "ALIGN_SPOUT": (
+                    'The only "params" key is "target_color". Choose "cyan" or "orange" '
+                    "to match the cup named in the task and visible in the current images."
+                ),
+            }.get(skill)
+            if params_rule is None:
+                examples["response_example"] = {"steps": [{"skill": skill, "params": {}}]}
+                params_rule = (
+                    'Copy "response_example" exactly. Keep "params" as the empty object {}. '
+                    "The skill resolves the target geometry. Omit positions, marker IDs, "
+                    "object IDs, and colors."
+                )
+            rule = (
+                f'Return exactly one step in "steps" with "skill": "{skill}" '
+                'and a "params" object. '
+                f"{params_rule} Do not include arm, coordinates, or any extra fields. "
+                'If uncertain, return {"steps":[]}.'
+            )
         return json.dumps(
             {
                 "task": instruction,
@@ -322,14 +359,7 @@ def _plan_prompt(
                 "completed_skills": list(completed),
                 "visual_estimates": observation.metadata.get("everyday_visual", {}),
                 "failure": failure,
-                "rule": (
-                    'Return a JSON object with "steps", an array of '
-                    '{"skill": "NAME", "params": {}}. '
-                    "Return exactly the ordered skills shown, once each, with their required "
-                    "parameters. Derive the numeric opening angle from the task. For socket "
-                    "alignment, use the images and occupancy estimates to choose the free slot. "
-                    'If uncertain, return {"steps":[]}.'
-                ),
+                "rule": rule,
             },
             ensure_ascii=False,
         )

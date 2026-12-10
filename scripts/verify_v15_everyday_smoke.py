@@ -90,7 +90,7 @@ def _zero_cloud(case: EpisodeResultV1) -> bool:
     )
 
 
-def _telemetry_errors(case: EpisodeResultV1) -> list[str]:
+def _telemetry_errors(case: EpisodeResultV1, *, require_collision_free: bool) -> list[str]:
     scene_metrics = SCENE_METRICS[case.task_id.removesuffix("b")]
     expected = set((*PHYSICS_METRICS, *OTHER_REQUIRED_FIELDS, *scene_metrics))
     errors = [f"missing field: {key}" for key in sorted(expected - case.model_fields_set)]
@@ -101,8 +101,11 @@ def _telemetry_errors(case: EpisodeResultV1) -> list[str]:
             errors.append(f"missing or inconsistent physics metric: {name}")
     if case.mj_step_count <= 0 or case.render_frames <= 0 or case.hold_steps > case.mj_step_count:
         errors.append("invalid simulation step/render counts")
-    if type(metrics.get("arm_collisions")) is not int or metrics["arm_collisions"] != 0:
-        errors.append("missing collision count or arm collision measured")
+    collisions = metrics.get("arm_collisions")
+    if type(collisions) is not int or collisions < 0:
+        errors.append("missing or invalid collision count")
+    elif require_collision_free and collisions:
+        errors.append("arm collision measured")
     if case.strict_success is None or (
         case.strict_success
         and (
@@ -130,6 +133,8 @@ def _inventory(
     cases: list[EpisodeResultV1],
     seeds_by_task: dict[str, tuple[int, ...]],
     agents: tuple[str, ...],
+    *,
+    require_collision_free: bool = True,
 ) -> tuple[dict[str, EpisodeResultV1], dict[str, Any]]:
     expected = {
         _case_id(agent, scene, seed): (agent, scene, seed)
@@ -147,7 +152,7 @@ def _inventory(
             errors[case.case_id] = ["case identity does not match its method, scene and seed"]
             continue
         recorded[case.case_id] = case
-        if issues := _telemetry_errors(case):
+        if issues := _telemetry_errors(case, require_collision_free=require_collision_free):
             errors[case.case_id] = issues
     return recorded, {
         "recorded_cases": len(cases),

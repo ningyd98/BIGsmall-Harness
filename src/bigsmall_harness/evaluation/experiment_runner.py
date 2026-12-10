@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
 
 from bigsmall_harness.devtools.dev_runner import freeze_directory_sha256
@@ -81,6 +84,49 @@ def sample_telemetry() -> Telemetry:
     return Telemetry(round(vram, 3), round(ram, 3), round(cpu, 2))
 
 
+def _peak_telemetry(first: Telemetry, second: Telemetry) -> Telemetry:
+    return Telemetry(
+        max(first.vram_gb, second.vram_gb),
+        max(first.ram_gb, second.ram_gb),
+        max(first.cpu_percent, second.cpu_percent),
+    )
+
+
+class _CaseTelemetrySampler:
+    def __init__(self, interval_s: float | None) -> None:
+        self._interval_s = interval_s
+        self._done = Event()
+        self._worker: Thread | None = None
+        self.peak = Telemetry(0.0, 0.0, 0.0)
+        self.samples = 0
+
+    def _sample(self) -> None:
+        self.peak = _peak_telemetry(self.peak, sample_telemetry())
+        self.samples += 1
+
+    def _sample_until_done(self, interval_s: float) -> None:
+        while not self._done.wait(interval_s):
+            self._sample()
+
+    def __enter__(self) -> _CaseTelemetrySampler:
+        self._sample()
+        if self._interval_s is not None:
+            self._worker = Thread(
+                target=self._sample_until_done,
+                args=(self._interval_s,),
+                name="experiment-telemetry",
+                daemon=True,
+            )
+            self._worker.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._done.set()
+        if self._worker is not None:
+            self._worker.join()
+        self._sample()
+
+
 class BudgetGuard:
     def __init__(self, policy: BudgetPolicy) -> None:
         self.policy = policy
@@ -121,6 +167,34 @@ def _estimated_case_cost(preset: AgentPresetConfig, budget: BudgetPolicy) -> flo
     return budget.case_cost(int(tokens * 0.9), int(tokens * 0.1))
 
 
+def _matches_case(
+    record: EpisodeResultV1, case_id: str, task_id: str, seed: int, provenance: ProvenanceRecord
+) -> bool:
+    stamp = record.provenance
+    return (
+        record.case_id == case_id
+        and record.task_id == task_id
+        and record.seed == seed
+        and record.benchmark == provenance.benchmark
+        and stamp.benchmark == provenance.benchmark
+        and stamp.manifest_sha256 == provenance.manifest_sha256
+        and stamp.agent_id == provenance.agent_id
+        and stamp.agent_config_sha256 == provenance.agent_config_sha256
+        and stamp.clock_domain == provenance.clock_domain
+        and stamp.transport == provenance.transport
+        and stamp.safety_profile == provenance.safety_profile
+    )
+
+
+def _publish_json(path: Path, raw: str) -> None:
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, suffix=".partial", delete_on_close=False
+    ) as stream:
+        stream.write(raw)
+        stream.close()
+        Path(stream.name).replace(path)
+
+
 class ExperimentRunner:
     def __init__(
         self,
@@ -129,7 +203,13 @@ class ExperimentRunner:
         adapter_kwargs: dict[str, Any] | None = None,
         adapter_factory: Callable[..., GeneralizedMujocoAdapter] | None = None,
         repo_root: Path | None = None,
+        telemetry_interval_s: float | None = None,
     ) -> None:
+        if telemetry_interval_s is not None and (
+            not math.isfinite(telemetry_interval_s) or telemetry_interval_s <= 0
+        ):
+            raise ValueError("telemetry_interval_s must be finite and positive")
+        self.telemetry_interval_s = telemetry_interval_s
         self.results_root = results_root.resolve()
         self.adapter_kwargs = dict(adapter_kwargs or {})
         self.adapter_factory = adapter_factory
@@ -170,7 +250,6 @@ class ExperimentRunner:
         cases_dir = run_dir / "cases"
         cases_dir.mkdir(parents=True, exist_ok=True)
         guard = BudgetGuard(budget)
-        telemetry_peak = Telemetry(0.0, 0.0, 0.0)
         results: list[EpisodeResultV1] = []
         paused_reason: str | None = None
         reused = 0
@@ -207,22 +286,18 @@ class ExperimentRunner:
                     existing = EpisodeResultV1.model_validate_json(
                         result_file.read_text(encoding="utf-8")
                     )
-                    if existing.provenance.agent_config_sha256 == provenance.agent_config_sha256:
+                    if _matches_case(existing, case_id, task_id, seed, provenance):
                         results.append(existing)
                         reused += 1
                         continue
                 if previous_cases is not None:
                     previous_file = previous_cases / case_id / "result.json"
                     if previous_file.is_file():
-                        previous = EpisodeResultV1.model_validate_json(
-                            previous_file.read_text(encoding="utf-8")
-                        )
-                        if (
-                            previous.provenance.agent_config_sha256
-                            == provenance.agent_config_sha256
-                        ):
+                        raw = previous_file.read_text(encoding="utf-8")
+                        previous = EpisodeResultV1.model_validate_json(raw)
+                        if _matches_case(previous, case_id, task_id, seed, provenance):
                             case_dir.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(previous_file, result_file)
+                            _publish_json(result_file, raw)
                             results.append(previous)
                             reused += 1
                             continue
@@ -254,46 +329,36 @@ class ExperimentRunner:
                         local_recovery_enabled=preset.enable_recovery,
                     ),
                 )
-                before = sample_telemetry()
-                started = time.monotonic()
-                try:
-                    record = agent.run_episode(
-                        client=client,
-                        run_id=run_id,
-                        case_id=case_id,
-                        task_id=task_id,
-                        seed=seed,
-                        instruction=task_map[task_id].instructions_by_seed.get(
-                            str(seed), task_map[task_id].instruction
-                        ),
-                        provenance=provenance,
-                        trace_dir=case_dir / "trace",
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    record = EpisodeResultV1(
-                        run_id=run_id,
-                        case_id=case_id,
-                        benchmark=manifest.benchmark,
-                        task_id=task_id,
-                        seed=seed,
-                        status="ERROR",
-                        physical_success=False,
-                        online_reported_complete=False,
-                        score=0.0,
-                        provenance=provenance,
-                        failure_reason=f"RUNNER_EXCEPTION:{type(exc).__name__}:{exc}",
-                    )
-                after = sample_telemetry()
-                peak = Telemetry(
-                    max(before.vram_gb, after.vram_gb),
-                    max(before.ram_gb, after.ram_gb),
-                    max(before.cpu_percent, after.cpu_percent),
-                )
-                telemetry_peak = Telemetry(
-                    max(telemetry_peak.vram_gb, peak.vram_gb),
-                    max(telemetry_peak.ram_gb, peak.ram_gb),
-                    max(telemetry_peak.cpu_percent, peak.cpu_percent),
-                )
+                with _CaseTelemetrySampler(self.telemetry_interval_s) as sampling:
+                    started = time.monotonic()
+                    try:
+                        record = agent.run_episode(
+                            client=client,
+                            run_id=run_id,
+                            case_id=case_id,
+                            task_id=task_id,
+                            seed=seed,
+                            instruction=task_map[task_id].instructions_by_seed.get(
+                                str(seed), task_map[task_id].instruction
+                            ),
+                            provenance=provenance,
+                            trace_dir=case_dir / "trace",
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        record = EpisodeResultV1(
+                            run_id=run_id,
+                            case_id=case_id,
+                            benchmark=manifest.benchmark,
+                            task_id=task_id,
+                            seed=seed,
+                            status="ERROR",
+                            physical_success=False,
+                            online_reported_complete=False,
+                            score=0.0,
+                            provenance=provenance,
+                            failure_reason=f"RUNNER_EXCEPTION:{type(exc).__name__}:{exc}",
+                        )
+                peak = sampling.peak
                 cost = (
                     guard.charge(
                         record.prompt_tokens
@@ -317,8 +382,18 @@ class ExperimentRunner:
                         or ("gpt-6.2-sol" if record.cloud_requests else None),
                     }
                 )
+                if self.telemetry_interval_s is not None:
+                    record = record.model_copy(
+                        update={
+                            "native_metrics": {
+                                **record.native_metrics,
+                                "telemetry_interval_s": self.telemetry_interval_s,
+                                "telemetry_samples": sampling.samples,
+                            }
+                        }
+                    )
                 case_dir.mkdir(parents=True, exist_ok=True)
-                result_file.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+                _publish_json(result_file, record.model_dump_json(indent=2) + "\n")
                 results.append(record)
                 print(
                     f"[{index}/{len(cases)}] {case_id} status={record.status} "
@@ -336,6 +411,11 @@ class ExperimentRunner:
                 client.close()
             if adapter is not None:
                 adapter.close()
+        telemetry_peak = Telemetry(
+            max((record.peak_vram_gb for record in results), default=0.0),
+            max((record.peak_ram_gb for record in results), default=0.0),
+            max((record.cpu_percent for record in results), default=0.0),
+        )
         summary = self._summary(experiment, run_id, results)
         summary.update(
             {
@@ -351,6 +431,8 @@ class ExperimentRunner:
                 "generated_at": datetime.now(UTC).isoformat(),
             }
         )
+        if self.telemetry_interval_s is not None:
+            summary["telemetry_interval_s"] = self.telemetry_interval_s
         (run_dir / "summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

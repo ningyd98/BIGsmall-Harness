@@ -238,8 +238,10 @@ function send(path: string, body: JsonRecord) {
   });
 }
 
-export async function download(path: string, fallback: string) {
-  const response = await check(await send(path, {}));
+export async function download(path: string, fallback: string, method: "GET" | "POST" = "POST") {
+  const response = await check(await (method === "GET"
+    ? fetch(path, { cache: "no-store" })
+    : send(path, {})));
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   const plain = disposition.match(/filename="([^"]+)"|filename=([^;]+)/i);

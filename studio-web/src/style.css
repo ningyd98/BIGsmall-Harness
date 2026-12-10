@@ -397,3 +397,39 @@ input::placeholder, textarea::placeholder { color: #8796a3; }
   .v13-control-grid { grid-template-columns: 1fr 1fr; }
   .v13-reinstruct, .v13-two-col { grid-template-columns: 1fr; }
 }
+
+.v15-instruction { margin: 0 12px 12px; padding: 8px 10px; border-left: 2px solid var(--accent); background: var(--surface-alt); font-size: 13px; }
+.v15-actions { align-items: end; }
+.v15-step { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.v15-step .field { width: 132px; }
+.v15-fault-buttons { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; }
+.v15-fault-note { padding: 12px 12px 0; font-size: 12px; }
+.v15-telemetry { display: grid; grid-template-columns: minmax(0, 2fr) minmax(190px, 1fr); align-items: start; gap: 12px; }
+.v15-wrist-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
+.v15-wrist-grid.v15-dual { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.v15-wrist-card { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-alt); }
+.v15-wrist-card h3 { font-size: 13px; font-weight: 650; }
+.v15-axis-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 5px; }
+.v15-axis-grid dt, .v15-physical-grid dt { color: var(--muted); font-size: 11px; }
+.v15-axis-grid dd { margin-top: 2px; font-size: 13px; }
+.v15-axis-grid small { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.v15-norm { display: grid; gap: 4px; }
+.v15-norm-label { display: flex; justify-content: space-between; gap: 4px; font-size: 11px; }
+.v15-norm-label > span:last-child { color: var(--muted); }
+.v15-norm meter { width: 100%; height: 8px; --meter-fill: var(--cyan); }
+.v15-norm meter::-webkit-meter-bar { background: var(--background); border: 0; border-radius: 6px; }
+.v15-norm meter::-webkit-meter-optimum-value { background: var(--meter-fill); border-radius: 6px; }
+.v15-norm meter::-moz-meter-bar { background: var(--meter-fill); border-radius: 6px; }
+.v15-limit-exceeded meter { --meter-fill: var(--red); }
+.v15-limit-exceeded .v15-norm-label > span:last-child { color: var(--red); }
+.v15-shield-count { padding: 0 12px 12px; font-size: 11px; }
+.v15-missing { font-size: 12px; }
+.v15-physical-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 12px; }
+.v15-physical-grid > div { min-width: 0; padding: 9px; border: 1px solid var(--border-soft); border-radius: 7px; }
+.v15-physical-grid dd { margin-top: 6px; font-size: 15px; }
+@media (max-width: 1040px) {
+  .v15-telemetry { grid-template-columns: 1fr; }
+}
+@media (max-width: 670px) {
+  .v15-wrist-grid.v15-dual { grid-template-columns: 1fr; }
+}

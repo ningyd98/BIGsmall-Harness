@@ -31,6 +31,7 @@ _FORCE_LIMIT_N = 18.0
 _TORQUE_LIMIT_NM = 3.5
 _SETTLE_S = 0.5
 _INSERT_DEPTH_M = 0.012
+_STUDIO_CUP_SHIFT_TILT_DEG = 0.40 * 108
 _FAULTS = {
     "S-F1": frozenset({"HINGE_STALL", "BASE_SLIP"}),
     "S-F2": frozenset({"CUP_SHIFT"}),
@@ -84,6 +85,7 @@ class EverydayPhysics:
         self._lead_fingers = self._finger_ids("right" if runtime.dual else "")
         self._violations: set[str] = set()
         self._pending_faults: list[str] = []
+        self._cup_shift_armed = False
         self._faults_applied: list[str] = []
         self._seeded_started = False
         self._translation: _Translation | None = None
@@ -147,12 +149,14 @@ class EverydayPhysics:
     def _lid_angle_deg(self) -> float:
         return math.degrees(float(self._data.qpos[self._hinge_qpos]))
 
-    def inject_fault(self, fault_type: str) -> None:
-        """Schedule an environment fault for the next physical step."""
+    def inject_fault(self, fault_type: str, *, during_pour: bool = False) -> None:
+        """Schedule a fault for the next step or arm a cup shift triggered by kettle tilt."""
         name = fault_type.upper()
         if name not in _FAULTS[self._group]:
             raise ValueError(f"{fault_type!r} does not apply to {self._group}")
-        if name not in self._pending_faults:
+        if during_pour and name == "CUP_SHIFT":
+            self._cup_shift_armed = True
+        elif name not in self._pending_faults:
             self._pending_faults.append(name)
 
     def _start_fault(self, name: str, *, seeded: bool) -> None:
@@ -218,6 +222,9 @@ class EverydayPhysics:
         for fault in self._pending_faults:
             self._start_fault(fault, seeded=False)
         self._pending_faults.clear()
+        if self._cup_shift_armed and self._tilt_deg("kettle") >= _STUDIO_CUP_SHIFT_TILT_DEG:
+            self._cup_shift_armed = False
+            self._start_fault("CUP_SHIFT", seeded=False)
         seeded = self._settings.disturbance
         if seeded is not None and not self._seeded_started and self._disturbance_due():
             fault = _SEEDED_FAULT[seeded]
@@ -375,6 +382,8 @@ class EverydayPhysics:
         """Expose measured physics to offline judges and the visual verification script."""
         self._record_sample()
         native = self._runtime.telemetry()
+        if self._cup_shift_armed:
+            native["queued_studio_faults"] = ("CUP_SHIFT",)
         native.update(
             disturbances_applied=tuple(self._faults_applied),
             mtl_violations=tuple(sorted(self._violations)),

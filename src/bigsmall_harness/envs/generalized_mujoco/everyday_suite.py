@@ -1166,8 +1166,8 @@ class EverydayContactSuite:
         verified = self._released_plug_visible()
         return MotionResult(verified, None if verified else "RELEASED_PLUG_NOT_VERIFIED")
 
-    def inject_fault(self, fault_type: str) -> None:
-        self._judge.inject_fault(fault_type)
+    def inject_fault(self, fault_type: str, *, during_pour: bool = False) -> None:
+        self._judge.inject_fault(fault_type, during_pour=during_pour)
 
     def evaluate(self) -> OfflineEvaluation:
         return self._judge.evaluate(

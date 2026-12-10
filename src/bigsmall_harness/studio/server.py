@@ -28,6 +28,7 @@ _SIMULATION_OPERATIONS = {
     ("GET", "/api/sim/faults"): "read_faults",
     ("POST", "/api/sim/faults"): "apply_faults",
     ("POST", "/api/sim/reset"): "reset_scene",
+    ("POST", "/api/v13/fault"): "v13_fault_injection",
 }
 
 
@@ -96,7 +97,10 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
         try:
             yield
         finally:
-            await asyncio.to_thread(embodied_app.stop)
+            try:
+                await asyncio.to_thread(v13_console.close)
+            finally:
+                await asyncio.to_thread(embodied_app.stop)
 
     app = FastAPI(title="BIGsmall Web Studio", description="具身应用控制面", lifespan=lifespan)
 
@@ -514,7 +518,7 @@ def create_studio_app(embodied_app: EmbodiedApp, *, static_dir: Path | None = No
 
     from bigsmall_harness.studio.v13_console import register_v13_routes
 
-    register_v13_routes(app)
+    v13_console = register_v13_routes(app, stage=embodied_app.spec.stage)
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
