@@ -35,6 +35,9 @@ class SafetyLimits(BaseModel):
     max_tcp_velocity: float = Field(default=1.0, gt=0)
     max_joint_velocity: float = Field(default=2.0, gt=0)
     max_delta_step_m: float = Field(default=0.25, gt=0)
+    max_wrist_force_n: float = Field(default=18.0, gt=0.0, allow_inf_nan=False)
+    max_wrist_torque_nm: float = Field(default=3.5, gt=0.0, allow_inf_nan=False)
+    max_spill_ratio: float = Field(default=0.15, ge=0.0, le=1.0, allow_inf_nan=False)
     workspace: WorkspaceBounds = Field(default_factory=WorkspaceBounds)
     hardware_execution_gate: str = "LOCKED"
     real_motion_dispatch_enabled: bool = False

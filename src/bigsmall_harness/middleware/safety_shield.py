@@ -1,4 +1,4 @@
-"""Deterministic SafetyShield middleware enforcing workspace, velocity, delta, and e-stop bounds."""
+"""Deterministic SafetyShield middleware for motion, wrist loads and visual spill limits."""
 
 from __future__ import annotations
 
@@ -165,9 +165,13 @@ class SafetyShieldMiddleware(HarnessMiddleware):
 
     name = "safety_shield"
 
-    def __init__(self, *, limits: SafetyLimits | None = None) -> None:
+    def __init__(
+        self, *, limits: SafetyLimits | None = None, enable_ft_shield: bool = True
+    ) -> None:
         self._config = build_safety_config(limits)
+        self._ft_enabled = enable_ft_shield
         self._blocks = 0
+        self._ft_shield_blocks = 0
 
     @property
     def config(self) -> SafetyConfig:
@@ -176,6 +180,10 @@ class SafetyShieldMiddleware(HarnessMiddleware):
     @property
     def blocks(self) -> int:
         return self._blocks
+
+    @property
+    def ft_shield_blocks(self) -> int:
+        return self._ft_shield_blocks
 
     def before_action(self, ctx: ActionContext) -> MiddlewareDecision:
         if ctx.observation.estop_engaged:
@@ -247,11 +255,60 @@ class SafetyShieldMiddleware(HarnessMiddleware):
                 "SAFE_STOP",
                 metadata={"min_distance_m": dual.get("min_distance_m")},
             )
+        if ctx.action.kind != "abstain" and self._ft_enabled:
+            ft_block = self._check_wrist_loads(ctx)
+            if ft_block is not None:
+                return ft_block
+
+        ratio = ctx.observation.online_spill_ratio
+        if ratio is not None and ratio > limits.max_spill_ratio:
+            skill_names = (
+                ctx.action.skill_name,
+                *(item.get("skill_name") for item in ctx.action.chunk),
+            )
+            if any(isinstance(name, str) and name.upper() == "POUR_LIQUID" for name in skill_names):
+                return self._block(
+                    "SPILL_LIMIT_EXCEEDED",
+                    metadata={"online_spill_ratio": ratio, "limit_ratio": limits.max_spill_ratio},
+                )
+
         return MiddlewareDecision(
             middleware=self.name,
             outcome="ALLOW",
             metadata={"policy_hash": self._config.policy_hash},
         )
+
+    def _check_wrist_loads(self, ctx: ActionContext) -> MiddlewareDecision | None:
+        limits = self._config.limits
+        for position, wrench in (
+            ("primary", ctx.observation.wrist_wrench_nm),
+            ("secondary", ctx.observation.secondary_wrist_wrench_nm),
+        ):
+            if wrench is None:
+                continue
+            force_n = math.hypot(*wrench[:3])
+            torque_nm = math.hypot(*wrench[3:])
+            if force_n > limits.max_wrist_force_n:
+                self._ft_shield_blocks += 1
+                return self._block(
+                    "FORCE_LIMIT_EXCEEDED",
+                    metadata={
+                        "wrist_sensor": position,
+                        "wrist_force_n": force_n,
+                        "limit_n": limits.max_wrist_force_n,
+                    },
+                )
+            if torque_nm > limits.max_wrist_torque_nm:
+                self._ft_shield_blocks += 1
+                return self._block(
+                    "TORQUE_LIMIT_EXCEEDED",
+                    metadata={
+                        "wrist_sensor": position,
+                        "wrist_torque_nm": torque_nm,
+                        "limit_nm": limits.max_wrist_torque_nm,
+                    },
+                )
+        return None
 
     def _block(
         self,

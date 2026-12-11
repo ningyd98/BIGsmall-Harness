@@ -6,20 +6,27 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from bigsmall_harness.schemas.scene_spec import (
+    ALL_SCENE_IDS,
     CORE_SCENE_IDS,
+    EVERYDAY_DUAL_SCENE_IDS,
+    EVERYDAY_SCENE_IDS,
     OODConfig,
     SceneObjectSpec,
     SceneSpec,
     SceneZoneSpec,
     object_color_rgba,
 )
+
+if TYPE_CHECKING:
+    from bigsmall_harness.envs.generalized_mujoco.everyday_geometry import EverydayGeometry
 
 ArmName = Literal["single", "left", "right"]
 REACH_SCALE = 1.36
@@ -91,6 +98,7 @@ class BuiltScene:
     lid_joint: str | None = None
     lid_body: str | None = None
     special: dict[str, Any] = field(default_factory=dict)
+    everyday: EverydayGeometry | None = None
 
 
 _SCENE_META: dict[str, dict[str, Any]] = {
@@ -226,11 +234,15 @@ _OOD4_TEMPLATES: dict[str, tuple[str, ...]] = {
 }
 
 
-def scene_task_ids() -> tuple[str, ...]:
-    return CORE_SCENE_IDS
+def scene_task_ids(*, include_everyday: bool = False) -> tuple[str, ...]:
+    return ALL_SCENE_IDS if include_everyday else CORE_SCENE_IDS
 
 
 def scene_instruction(scene_id: str, seed: int, ood: OODConfig | None = None) -> str:
+    if scene_id in EVERYDAY_SCENE_IDS:
+        from bigsmall_harness.envs.generalized_mujoco.everyday_geometry import everyday_geometry
+
+        return everyday_geometry(scene_id, seed).instruction
     effective = ood or OODConfig()
     instruction = str(_SCENE_META[scene_id]["instruction"])
     if effective.active() and "OOD-4" in effective.dimensions():
@@ -807,14 +819,17 @@ def _texture_bytes(kind: str, size: int = 128) -> bytes:
     return encoded
 
 
-def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
+def _arm_xml(
+    arm: ArmName, *, collide: bool, everyday: bool = False, lip_fingers: bool = False
+) -> tuple[str, str]:
     prefix = "" if arm == "single" else f"{arm}_"
+    arm_spacing = 0.36 if everyday else DUAL_ARM_Y
     if arm == "single":
         base = (0.0, 0.0, ARM_BASE_Z)
     elif arm == "left":
-        base = (0.0, -DUAL_ARM_Y, ARM_BASE_Z)
+        base = (0.0, -arm_spacing, ARM_BASE_Z)
     else:
-        base = (0.0, DUAL_ARM_Y, ARM_BASE_Z)
+        base = (0.0, arm_spacing, ARM_BASE_Z)
     if collide and arm == "left":
         ctype, caff = 4, 8
     elif collide and arm == "right":
@@ -840,8 +855,9 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
         f'<geom name="{prefix}base_geom" type="cylinder" size="0.085 0.045" '
         f'contype="0" conaffinity="0" group="3" rgba="0.18 0.18 0.20 1"/>',
     ]
+    gravity_compensation = ' gravcomp="1"' if everyday else ""
     for index, (name, offset, capsule, radius) in enumerate(links, start=1):
-        lines.append(f'<body name="{prefix}{name}" pos="{pos(offset)}">')
+        lines.append(f'<body name="{prefix}{name}" pos="{pos(offset)}"{gravity_compensation}>')
         lines.append(
             f'<joint name="{prefix}joint{index}" type="hinge" axis="{axes[index - 1]}" '
             f'range="{_JOINT_RANGES[index - 1][0]} {_JOINT_RANGES[index - 1][1]}"/>'
@@ -857,16 +873,27 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
         if not prefix
         else ("0.707107 0.707107 0 0" if prefix == "left_" else "0.707107 -0.707107 0 0")
     )
+    camera_orientation = 'xyaxes="0 -1 0 0.43 0 0.90"' if everyday else f'quat="{wrist_quat}"'
+    camera_offset = (0.045, 0.0, 0.042) if everyday else WRIST_CAM_OFFSET
+    finger_pos = "0.024 0 0" if everyday else "0.035 0 0"
+    finger_size = "0.010 0.007 0.013" if everyday else "0.035 0.008 0.030"
+    pad_contact = (
+        'condim="4" friction="1.6 0.015 0.001"' if everyday else 'friction="1.6 0.01 0.001"'
+    )
+
+    if lip_fingers:
+        finger_pos = "0.032 0 0" if arm == "right" else "0.028 0 0"
+        finger_size = "0.020 0.007 0.013" if arm == "right" else "0.016 0.007 0.013"
     lines.extend(
         [
-            f'<body name="{prefix}hand" pos="{_fmt(hand_offset)}">',
+            f'<body name="{prefix}hand" pos="{_fmt(hand_offset)}"{gravity_compensation}>',
             f'<joint name="{prefix}joint7" type="hinge" axis="0 1 0" range="-2.9 2.9"/>',
             f'<geom name="{prefix}hand_geom" type="box" pos="0.038 0 0" '
             f'size="0.038 0.040 0.026" contype="{ctype}" conaffinity="{caff}" group="3" '
             'rgba="0.18 0.18 0.20 1"/>',
             f'<site name="{prefix}tcp" pos="0.112 0 0" size="0.008"/>',
-            f'<camera name="{prefix}wrist_rgb" pos="{_fmt(WRIST_CAM_OFFSET)}" '
-            f'quat="{wrist_quat}" fovy="55"/>',
+            f'<camera name="{prefix}wrist_rgb" pos="{_fmt(camera_offset)}" '
+            f'{camera_orientation} fovy="55"/>',
             (
                 f'<geom name="{prefix}marker_geom" type="sphere" size="0.018" '
                 f'pos="0.02 0 0.050" contype="0" conaffinity="0" group="2" '
@@ -876,19 +903,19 @@ def _arm_xml(arm: ArmName, *, collide: bool) -> tuple[str, str]:
                 if prefix
                 else ""
             ),
-            f'<body name="{prefix}finger_left" pos="0.082 0.010 0">',
+            f'<body name="{prefix}finger_left" pos="0.082 0.010 0"{gravity_compensation}>',
             f'<joint name="{prefix}finger_left_joint" type="slide" axis="0 1 0" '
             'range="0 0.04" damping="2.0"/>',
-            f'<geom name="{prefix}left_finger_geom" type="box" pos="0.035 0 0" '
-            'size="0.035 0.008 0.030" contype="2" conaffinity="3" group="3" '
-            'friction="1.6 0.01 0.001" rgba="0.08 0.08 0.08 1"/>',
+            f'<geom name="{prefix}left_finger_geom" type="box" pos="{finger_pos}" '
+            f'size="{finger_size}" contype="2" conaffinity="3" group="3" '
+            f'{pad_contact} rgba="0.08 0.08 0.08 1"/>',
             "</body>",
-            f'<body name="{prefix}finger_right" pos="0.082 -0.010 0">',
+            f'<body name="{prefix}finger_right" pos="0.082 -0.010 0"{gravity_compensation}>',
             f'<joint name="{prefix}finger_right_joint" type="slide" axis="0 -1 0" '
             'range="0 0.04" damping="2.0"/>',
-            f'<geom name="{prefix}right_finger_geom" type="box" pos="0.035 0 0" '
-            'size="0.035 0.008 0.030" contype="2" conaffinity="3" group="3" '
-            'friction="1.6 0.01 0.001" rgba="0.08 0.08 0.08 1"/>',
+            f'<geom name="{prefix}right_finger_geom" type="box" pos="{finger_pos}" '
+            f'size="{finger_size}" contype="2" conaffinity="3" group="3" '
+            f'{pad_contact} rgba="0.08 0.08 0.08 1"/>',
             "</body>",
             "</body>",
         ]
@@ -1042,12 +1069,30 @@ def _scene_xml(
     dual: bool,
     ood: OODConfig,
     seed: int,
+    everyday: EverydayGeometry | None = None,
 ) -> str:
     table_center = DUAL_TABLE_CENTER if dual else SINGLE_TABLE_CENTER
     table_size = DUAL_TABLE_SIZE if dual else SINGLE_TABLE_SIZE
     arm_names: tuple[ArmName, ...] = ("left", "right") if dual else ("single",)
-    arm_xml = "\n".join(_arm_xml(name, collide=dual)[0] for name in arm_names)
-    object_xml = "\n".join(_object_xml(obj) for obj in objects)
+    arm_xml = "\n".join(
+        _arm_xml(
+            name,
+            collide=dual,
+            everyday=everyday is not None,
+            lip_fingers=scene_id in {"S-F1", "S-F1b"} and name != "left",
+        )[0]
+        for name in arm_names
+    )
+    wrist_sensors = "\n".join(
+        f'<{kind} name="{prefix}wrist_{kind}" site="{prefix}tcp"/>'
+        for prefix in (("left_", "right_") if dual else ("",))
+        for kind in ("force", "torque")
+    )
+    object_xml = (
+        everyday.worldbody_xml
+        if everyday is not None
+        else "\n".join(_object_xml(obj) for obj in objects)
+    )
     zone_xml = "\n".join(_zone_xml(zone) for zone in zones)
     eq_xml: list[str] = []
     special_handles: list[tuple[str, str]] = []
@@ -1111,10 +1156,14 @@ def _scene_xml(
         choice = ood.texture_choices[int(rng.integers(0, len(ood.texture_choices)))]
         texture_name = f"table_{choice}"
     diff = max(0.12, min(0.90, light_scale * 0.55))
+    timestep = 0.0025 if everyday is not None else 0.005
+    integrator = "implicitfast" if everyday is not None else "RK4"
+    arm_kp, arm_kv = (750, 65) if everyday is not None else (1200, 120)
+    finger_kp = 1200 if everyday is not None else 600
     return (
         f"""<mujoco model="bigsmall_v13_{scene_id.lower()}">
   <compiler angle="radian" coordinate="local" strippath="false"/>
-  <option timestep="0.005" gravity="0 0 -9.81" integrator="RK4"/>
+  <option timestep="{timestep}" gravity="0 0 -9.81" integrator="{integrator}"/>
   <default>
     <joint damping="0.8" armature="0.3" limited="true"/>
     <geom contype="1" conaffinity="1" solref="0.008 1" solimp="0.9 0.95 0.001"
@@ -1144,7 +1193,7 @@ def _scene_xml(
             [
                 f'<position name="{("" if arm == "single" else arm + "_")}act{i}" '
                 f'joint="{("" if arm == "single" else arm + "_")}joint{i}" '
-                f'ctrlrange="{lo} {hi}" kp="1200" kv="120"/>'
+                f'ctrlrange="{lo} {hi}" kp="{arm_kp}" kv="{arm_kv}"/>'
                 for arm in arm_names
                 for i, (lo, hi) in enumerate(
                     (
@@ -1162,13 +1211,13 @@ def _scene_xml(
             + [
                 f'<position name="{("" if arm == "single" else arm + "_")}finger_left_act" '
                 f'joint="{("" if arm == "single" else arm + "_")}finger_left_joint" '
-                'ctrlrange="0 0.04" kp="600" kv="30"/>'
+                f'ctrlrange="0 0.04" kp="{finger_kp}" kv="30"/>'
                 for arm in arm_names
             ]
             + [
                 f'<position name="{("" if arm == "single" else arm + "_")}finger_right_act" '
                 f'joint="{("" if arm == "single" else arm + "_")}finger_right_joint" '
-                'ctrlrange="0 0.04" kp="600" kv="30"/>'
+                f'ctrlrange="0 0.04" kp="{finger_kp}" kv="30"/>'
                 for arm in arm_names
             ]
             + (
@@ -1187,6 +1236,9 @@ def _scene_xml(
         )
         + f"""
   </actuator>
+  <sensor>
+{wrist_sensors}
+  </sensor>
   <equality>
 {chr(10).join(eq_xml)}
   </equality>
@@ -1262,8 +1314,20 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
     import mujoco
 
     ood = OODConfig.model_validate_json(ood_json)
-    dual = scene_id.startswith("S-D")
-    objects, zones, special = _base_objects(scene_id, seed, ood)
+    dual = scene_id.startswith("S-D") or scene_id in EVERYDAY_DUAL_SCENE_IDS
+    everyday = None
+    if scene_id in EVERYDAY_SCENE_IDS:
+        from bigsmall_harness.envs.generalized_mujoco.everyday_geometry import everyday_geometry
+
+        everyday = everyday_geometry(scene_id, seed)
+        objects = list(everyday.object_specs)
+        zones: list[SceneZoneSpec] = []
+        special: dict[str, Any] = {
+            "instruction": everyday.instruction,
+            "variant": "laptop_open_close" if everyday.settings.close_after_open else scene_id,
+        }
+    else:
+        objects, zones, special = _base_objects(scene_id, seed, ood)
     xml = _scene_xml(
         scene_id=scene_id,
         objects=objects,
@@ -1272,6 +1336,7 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
         dual=dual,
         ood=ood,
         seed=seed,
+        everyday=everyday,
     )
     spec = mujoco.MjSpec.from_string(xml)
     _add_textures(spec, ood)
@@ -1290,8 +1355,10 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
         instruction=str(special["instruction"]),
         objects=tuple(objects),
         zones=tuple(zones),
-        cameras=_SCENE_META[scene_id]["cameras"],
-        max_steps=int(_SCENE_META[scene_id]["max_steps"]),
+        cameras=tuple(_camera_names(dual))
+        if everyday is not None
+        else _SCENE_META[scene_id]["cameras"],
+        max_steps=18 if everyday is not None else int(_SCENE_META[scene_id]["max_steps"]),
         metadata={**special, "ood_dimensions": list(ood.dimensions())},
     )
     preliminary = BuiltScene(
@@ -1318,13 +1385,14 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
         lid_body="box_lid" if special.get("damped_box") else None,
         special=special,
     )
-    _configure_ood(
-        spec,
-        preliminary,
-        seed=seed,
-        ood=ood,
-        rng=_rng_for(seed, "OOD-apply"),
-    )
+    if everyday is None:
+        _configure_ood(
+            spec,
+            preliminary,
+            seed=seed,
+            ood=ood,
+            rng=_rng_for(seed, "OOD-apply"),
+        )
     model = spec.compile()
     arm_sites: dict[str, int] = {}
     arm_joint_names: dict[str, tuple[str, ...]] = {}
@@ -1382,14 +1450,17 @@ def _build_cached(scene_id: str, seed: int, ood_json: str) -> BuiltScene:
         lid_joint=preliminary.lid_joint,
         lid_body=preliminary.lid_body,
         special=special,
+        everyday=everyday,
     )
 
 
 def build_scene(scene_id: str, seed: int, ood: OODConfig | None = None) -> BuiltScene:
-    if scene_id not in CORE_SCENE_IDS:
-        raise KeyError(f"unknown scene {scene_id!r}; expected one of {CORE_SCENE_IDS}")
+    if scene_id not in ALL_SCENE_IDS:
+        raise KeyError(f"unknown scene {scene_id!r}; expected one of {ALL_SCENE_IDS}")
     effective = ood or OODConfig()
-    return _build_cached(scene_id, seed, effective.model_dump_json())
+    built = _build_cached(scene_id, seed, effective.model_dump_json())
+    # Scenario disturbances may change compiled damping/contacts. Keep them episode-local.
+    return replace(built, model=copy(built.model)) if built.everyday is not None else built
 
 
 def scene_spec_for(scene_id: str, seed: int, ood: OODConfig | None = None) -> SceneSpec:

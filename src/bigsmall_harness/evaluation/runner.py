@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +51,9 @@ from bigsmall_harness.schemas import (
     ProvenanceRecord,
     TransportKind,
 )
+
+if TYPE_CHECKING:
+    from bigsmall_harness.runtime.generalized_planner import VisionPlanClient
 
 DEFAULT_MANIPULATION_RECOVERY_NODES: tuple[ActionNode, ...] = (
     ActionNode(
@@ -103,6 +106,7 @@ class AgentPresetConfig(BaseModel):
     cloud_model: str = "gpt-6.2-sol"
     cloud_base_url: str = "https://api.openai.com/v1"
     cloud_api_key_env: str = "OPENAI_API_KEY"
+    require_paid_budget: bool = False
     edge_backend: str = "rules"
     edge_model: str = "qwen3-vl-candidate:4b-instruct"
     edge_base_url: str = "http://127.0.0.1:11434/v1"
@@ -130,6 +134,8 @@ class AgentPresetConfig(BaseModel):
     enable_gate: bool = True
     enable_recovery: bool = True
     enable_safety_shield: bool = True
+    enable_ft_shield: bool = True
+    enable_compliance: bool = True
     dynamic_servo: bool = False
     adaptive_router: bool = False
     camera_policy: Literal["all", "single_view"] = "all"
@@ -141,7 +147,10 @@ class AgentPresetConfig(BaseModel):
     icl_package_path: str | None = None
 
     def config_sha256(self) -> str:
-        raw = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        data = self.model_dump(mode="json")
+        if not self.require_paid_budget:
+            data.pop("require_paid_budget")
+        raw = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -155,6 +164,7 @@ class EvalMatrixSpec(BaseModel):
     tasks: tuple[str, ...] = ()
     seeds: tuple[int, ...] = ()
     agents: tuple[str, ...] = Field(min_length=1)
+    tasks_by_agent: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -187,10 +197,21 @@ def load_eval_matrix(path: Path) -> tuple[EvalMatrixSpec, tuple[AgentPresetConfi
                 from_matrix if from_matrix.is_file() else (default_repo_root() / rel).resolve()
             )
         presets.append(load_agent_preset(candidate))
+    for agent_id, tasks in spec.tasks_by_agent.items():
+        if agent_id not in {preset.agent_id for preset in presets}:
+            raise ValueError(f"unknown agent in matrix task scope: {agent_id}")
+        if not tasks or (spec.tasks and not set(tasks) <= set(spec.tasks)):
+            raise ValueError(f"invalid task scope for matrix agent: {agent_id}")
     return spec, tuple(presets)
 
 
-def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
+def _build_planner(
+    preset: AgentPresetConfig, *, cloud_client: VisionPlanClient | None = None
+) -> BasePlanner:
+    if preset.require_paid_budget and cloud_client is None:
+        raise ValueError("This experiment preset requires the guarded Exp 12-Cloud runner")
+    if cloud_client is not None and preset.planner_kind != "generalized_scene":
+        raise ValueError("A guarded vision client requires a generalized planner")
     if preset.planner_kind == "hold":
         return HoldPlanner(hold_steps=min(2, preset.max_turns))
     if preset.planner_kind == "scripted_pick_place":
@@ -213,6 +234,8 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
             edge_api_key_env=preset.edge_api_key_env,
             dynamic_servo=preset.dynamic_servo,
             adaptive_router=preset.adaptive_router,
+            max_cloud_calls_per_episode=preset.max_cloud_calls,
+            cloud_client=cloud_client,
         )
     return OpenAICompatPlanner(
         model=preset.model,
@@ -273,7 +296,12 @@ def _build_pipeline(preset: AgentPresetConfig, *, seed: int) -> MiddlewarePipeli
             )
         )
     if preset.enable_safety_shield:
-        mws.append(SafetyShieldMiddleware(limits=get_safety_limits(preset.safety_profile)))
+        mws.append(
+            SafetyShieldMiddleware(
+                limits=get_safety_limits(preset.safety_profile),
+                enable_ft_shield=preset.enable_ft_shield,
+            )
+        )
     return MiddlewarePipeline(tuple(mws))
 
 
@@ -345,6 +373,7 @@ class HarnessEvalRunner:
         presets: tuple[AgentPresetConfig, ...],
         task_filter: set[str] | None = None,
         seed_filter: set[int] | None = None,
+        tasks_by_agent: dict[str, tuple[str, ...]] | None = None,
         resume_from: str | None = None,
     ) -> list[PlannedCase]:
         client, host = self._open_client(benchmark)
@@ -371,8 +400,11 @@ class HarnessEvalRunner:
         manifest_sha = manifest.canonical_sha256()
         for preset in presets:
             cfg_sha = preset.config_sha256()
+            scoped_tasks = (tasks_by_agent or {}).get(preset.agent_id)
             for task in manifest.tasks:
                 if task_filter and task.task_id not in task_filter:
+                    continue
+                if scoped_tasks is not None and task.task_id not in scoped_tasks:
                     continue
                 for seed in task.seeds:
                     if seed_filter and seed not in seed_filter:
@@ -409,6 +441,7 @@ class HarnessEvalRunner:
         presets: tuple[AgentPresetConfig, ...],
         task_filter: set[str] | None = None,
         seed_filter: set[int] | None = None,
+        tasks_by_agent: dict[str, tuple[str, ...]] | None = None,
         resume_from: str | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
@@ -417,6 +450,7 @@ class HarnessEvalRunner:
             presets=presets,
             task_filter=task_filter,
             seed_filter=seed_filter,
+            tasks_by_agent=tasks_by_agent,
             resume_from=resume_from,
         )
         transport = self._effective_transport(benchmark)

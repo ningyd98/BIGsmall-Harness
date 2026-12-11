@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import mujoco
@@ -47,9 +48,11 @@ class ArmKinematics:
         site_name: str,
         actuator_names: tuple[str, ...],
         gripper_actuators: tuple[int, int],
+        step_physics: Callable[[int], int] | None = None,
     ) -> None:
         self.model = model
         self.data = data
+        self._step_physics = step_physics
         self.arm = arm
         self.site_id = model.site(site_name).id
         self.joint_ids = tuple(model.joint(f"{prefix}joint{i}").id for i in range(1, 8))
@@ -98,6 +101,12 @@ class ArmKinematics:
         right = float(self.data.qpos[self.finger_qpos[1]])
         return left + right + 0.004
 
+    def gripper_has_load(self) -> bool:
+        commanded_gap = (
+            float(self.data.ctrl[self.gripper_ids[0]] + self.data.ctrl[self.gripper_ids[1]]) + 0.004
+        )
+        return self.gripper_width() - commanded_gap >= 0.003
+
     def set_gripper(self, opening_m: float) -> None:
         target = max(0.0, min(0.04, (opening_m - 0.004) / 2.0))
         self.data.ctrl[self.gripper_ids[0]] = target
@@ -112,6 +121,7 @@ class ArmKinematics:
         max_iters: int = 80,
         position_tolerance_m: float = 0.002,
         orientation_tolerance_deg: float = 4.0,
+        allow_approximate: bool = True,
     ) -> np.ndarray | None:
         desired = np.asarray(target_position, dtype=float)
         quat = np.asarray(target_quat, dtype=float)
@@ -151,7 +161,7 @@ class ArmKinematics:
                 self.lower,
                 self.upper,
             )
-        return best[1] if best is not None and best[0] < 0.05 else None
+        return best[1] if allow_approximate and best is not None and best[0] < 0.05 else None
 
     def move_to(
         self,
@@ -163,8 +173,8 @@ class ArmKinematics:
         position_tolerance_m: float = 0.0035,
         substeps: int = 4,
     ) -> MotionResult:
-        model, data = self.model, self.data
-        dt = float(model.opt.timestep) * substeps
+        data = self.data
+        dt = float(self.model.opt.timestep) * substeps
         target = np.asarray(target_position, dtype=float)
         quat = np.asarray(target_quat, dtype=float)
         quat = quat / np.linalg.norm(quat)
@@ -195,13 +205,11 @@ class ArmKinematics:
             smooth = fraction**3 * (10 - 15 * fraction + 6 * fraction**2)
             command = start + (goal - start) * smooth
             data.ctrl[self.actuator_ids] = np.clip(command, self.lower, self.upper)
-            mujoco.mj_step(model, data, nstep=substeps)
-            steps += substeps
+            steps += self._advance(substeps)
         # 保持目标关节位置，让位置伺服吸收重力与负载下垂。
         for _ in range(3):
             data.ctrl[self.actuator_ids] = np.clip(goal, self.lower, self.upper)
-            mujoco.mj_step(model, data, nstep=max(2, int(0.20 / float(model.opt.timestep))))
-            steps += max(2, int(0.20 / float(model.opt.timestep)))
+            steps += self._advance(max(2, int(0.20 / float(self.model.opt.timestep))))
             current = np.asarray(self.tcp_position())
             if float(np.linalg.norm(target - current)) <= position_tolerance_m:
                 break
@@ -220,11 +228,16 @@ class ArmKinematics:
             cycles,
         )
 
-    def step_settle(self, duration_s: float) -> int:
-        steps = max(0, int(round(duration_s / float(self.model.opt.timestep))))
+    def _advance(self, steps: int) -> int:
+        if self._step_physics is not None:
+            return self._step_physics(steps)
         if steps:
             mujoco.mj_step(self.model, self.data, nstep=steps)
         return steps
+
+    def step_settle(self, duration_s: float) -> int:
+        steps = max(0, int(round(duration_s / float(self.model.opt.timestep))))
+        return self._advance(steps)
 
     def servo_to(
         self,
@@ -245,7 +258,7 @@ class ArmKinematics:
         if goal is None:
             return False
         self.data.ctrl[self.actuator_ids] = np.clip(goal, self.lower, self.upper)
-        mujoco.mj_step(self.model, self.data, nstep=max(1, substeps))
+        self._advance(max(1, substeps))
         return True
 
     def hold_current(self, duration_s: float = 0.1) -> None:
@@ -261,6 +274,7 @@ def make_arm_kinematics(
     site_name: str,
     actuator_names: tuple[str, ...],
     gripper_actuators: tuple[int, int],
+    step_physics: Callable[[int], int] | None = None,
 ) -> ArmKinematics:
     prefix = "" if arm == "single" else f"{arm}_"
     return ArmKinematics(
@@ -271,4 +285,5 @@ def make_arm_kinematics(
         site_name=site_name,
         actuator_names=actuator_names,
         gripper_actuators=gripper_actuators,
+        step_physics=step_physics,
     )

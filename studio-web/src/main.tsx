@@ -80,7 +80,7 @@ function App() {
         {workspace === "skills" && <Skills state={state} refresh={refresh} />}
         {workspace === "sessions" && <Sessions liveEvents={events} />}
         {workspace === "system" && <System state={state} />}
-        {workspace === "generalized" && <Generalized />}
+        {workspace === "generalized" && <Generalized stage={state?.stage} />}
         {workspace === "v14" && <V14 refresh={refresh} />}
       </main>
     </div>
@@ -120,7 +120,7 @@ function Topbar({ state, status, refresh }: { state: StudioState | null; status:
     <header className="topbar">
       <a href="#tasks" className="brand" aria-label="BIGsmall Studio · 任务控制台">
         <span className="brand-mark"><Terminal size={22} strokeWidth={2.4} aria-hidden /></span>
-        <span><strong>BIGsmall<span> Studio</span></strong><small>具身智能控制台 v1.1</small></span>
+        <span><strong>BIGsmall<span> Studio</span></strong><small>具身智能控制台 v1.5</small></span>
       </a>
       <div className="header-state">
         <div className="header-field application"><span>当前应用</span><strong title={state?.app.name}>{state?.app.name ?? "等待运行时"}</strong></div>

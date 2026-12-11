@@ -8,7 +8,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import httpx
@@ -17,9 +17,44 @@ from PIL import Image, ImageDraw
 from bigsmall_harness.policies.adaptive_router import AdaptiveRouterPolicy
 from bigsmall_harness.runtime.planners import BasePlanner, PlannerOutput
 from bigsmall_harness.schemas import ActionPayload, ObservationPayload
+from bigsmall_harness.schemas.scene_spec import EVERYDAY_DUAL_SCENE_IDS, EVERYDAY_SCENE_IDS
+from bigsmall_harness.skills.everyday_steps import EVERYDAY_SKILL_SPECS, everyday_route
 
 CloudPolicy = Literal["first", "every_turn", "periodic", "event"]
-PlannerSource = Literal["cloud_vlm", "edge_vlm", "route_fallback"]
+InferenceOrigin = Literal["cloud_vlm", "edge_vlm"]
+PlannerSource = Literal["cloud_vlm", "edge_vlm", "route_fallback", "plan_rejected"]
+
+_CUP_COLOR_NAMES = {
+    "cyan": "cyan",
+    "teal": "cyan",
+    "青": "cyan",
+    "青色": "cyan",
+    "青蓝": "cyan",
+    "蓝绿色": "cyan",
+    "orange": "orange",
+    "橙": "orange",
+    "橙色": "orange",
+    "橘": "orange",
+    "橘色": "orange",
+    "桔": "orange",
+    "桔色": "orange",
+    "yellow": "yellow",
+    "黄": "yellow",
+    "黄色": "yellow",
+}
+_CUP_COLOR_FIELDS = frozenset(
+    {"target_color", "cup_color", "color", "target_cup_color", "target_cup", "cup", "target"}
+)
+_CUP_NAME_ENDING = r"(?:\s*(?:water\s+|paper\s+)?\b(?:cup|mug)\b|[水纸]?杯(?:子)?)"
+_CUP_DESTINATION = re.compile(
+    r"(?:\binto\s+|倒入\s*|注入\s*|倒进\s*|倒到\s*)(?:the\s+)?"
+    + "("
+    + "|".join(_CUP_COLOR_NAMES)
+    + ")"
+    + _CUP_NAME_ENDING,
+    flags=re.IGNORECASE,
+)
+_CUP_NEGATION = re.compile(r"\b(?:never|not|don['’]t|avoid)\b|不要|不得|不可|禁止|别", re.I)
 
 _SKILL_SPECS: dict[str, str] = {
     "SCAN": "refresh observations",
@@ -125,6 +160,14 @@ _ALLOWED: dict[str, frozenset[str]] = {
 }
 
 
+@dataclass(frozen=True)
+class _InferenceUsage:
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    wall_s: float = 0.0
+
+
 @dataclass
 class VisionPlan:
     actions: tuple[dict[str, Any], ...]
@@ -140,6 +183,20 @@ class VisionPlan:
     calls: int
     parse_errors: int
     error: str | None = None
+    attempts: tuple[_RawPlan, ...] = ()
+
+    def usage(self, origin: InferenceOrigin) -> _InferenceUsage:
+        if not self.attempts and self.source == origin:
+            return _InferenceUsage(
+                self.calls, self.prompt_tokens, self.completion_tokens, self.wall_s
+            )
+        attempts = tuple(attempt for attempt in self.attempts if attempt.origin == origin)
+        return _InferenceUsage(
+            sum(attempt.calls for attempt in attempts),
+            sum(attempt.prompt_tokens for attempt in attempts),
+            sum(attempt.completion_tokens for attempt in attempts),
+            sum(attempt.wall_s for attempt in attempts),
+        )
 
 
 @dataclass
@@ -154,6 +211,53 @@ class _RawPlan:
     camera_ids: tuple[str, ...]
     calls: int
     error: str | None = None
+    origin: InferenceOrigin | None = None
+
+
+def _vision_plan(
+    actions: tuple[dict[str, Any], ...],
+    rationale: str,
+    source: PlannerSource,
+    attempts: tuple[_RawPlan, ...] = (),
+    *,
+    parse_errors: int = 0,
+    error: str | None = None,
+) -> VisionPlan:
+    return VisionPlan(
+        actions=actions,
+        rationale=rationale,
+        source=source,
+        provider=next((item.provider for item in reversed(attempts) if item.provider), None),
+        prompt_tokens=sum(item.prompt_tokens for item in attempts),
+        completion_tokens=sum(item.completion_tokens for item in attempts),
+        wall_s=sum(item.wall_s for item in attempts),
+        images_sent=sum(item.images_sent for item in attempts),
+        overlay_applied=any(item.overlay_applied for item in attempts),
+        camera_ids=tuple(dict.fromkeys(camera for item in attempts for camera in item.camera_ids)),
+        calls=sum(item.calls for item in attempts),
+        parse_errors=parse_errors,
+        error=error,
+        attempts=attempts,
+    )
+
+
+def _completed_skill_names(completed_steps: Any) -> tuple[str, ...]:
+    if not isinstance(completed_steps, (list, tuple)):
+        return ()
+    names: list[str] = []
+    for item in completed_steps:
+        if isinstance(item, dict) and item.get("accepted") is not False:
+            skill = str(item.get("skill", "")).upper()
+            if skill:
+                names.append(skill)
+    return tuple(names)
+
+
+def _paid_call_allowed(scene_id: str) -> bool:
+    return (
+        scene_id not in EVERYDAY_SCENE_IDS
+        or os.environ.get("BIGSMALL_VLM_ALLOW_PAID_CALL") == "true"
+    )
 
 
 def _strip_think(text: str) -> str:
@@ -161,7 +265,7 @@ def _strip_think(text: str) -> str:
 
 
 def _jpeg_data_url(camera: Any, *, overlay: bool, markers: list[dict[str, Any]]) -> str:
-    raw = base64.b64decode(camera.rgb_png_base64)
+    raw = base64.b64decode(camera.rgb_png_base64, validate=True)
     image = Image.open(io.BytesIO(raw)).convert("RGB")
     if overlay and markers:
         draw = ImageDraw.Draw(image)
@@ -191,6 +295,75 @@ def _plan_prompt(
     next_only: bool,
     failure: str | None,
 ) -> str:
+    if scene_id in EVERYDAY_SCENE_IDS:
+        variant = str(observation.metadata.get("scene_variant", ""))
+        completed = _completed_skill_names(history.get("completed_steps"))
+        remaining = everyday_route(scene_id, variant)[len(completed) :]
+        requested = remaining[:1] if next_only else remaining
+        skills = {skill: EVERYDAY_SKILL_SPECS[skill] for skill in requested}
+        examples: dict[str, Any] = {}
+        if "ALIGN_SPOUT" in skills:
+            skills["ALIGN_SPOUT"] = (
+                '{"target_color": "cyan" or "orange"}. Choose the requested, visible cup.'
+            )
+            examples["align_spout_examples"] = [
+                {"skill": "ALIGN_SPOUT", "params": {"target_color": color}}
+                for color in ("cyan", "orange")
+            ]
+        rule = (
+            'Return a JSON object with "steps", an array of '
+            '{"skill": "NAME", "params": {}}. '
+            "Return exactly the ordered skills shown, once each, with their required "
+            "parameters. Derive the numeric opening angle from the task. For socket "
+            "alignment, use the images and occupancy estimates to choose the free slot. "
+            'If uncertain, return {"steps":[]}.'
+        )
+        if next_only and requested:
+            skill = requested[0]
+            params_rule = {
+                "HINGE_OPEN_ARC": (
+                    'The only "params" key is "target_angle_deg", a JSON number. '
+                    "Use the opening angle requested in the task."
+                ),
+                "PRE_ALIGN_SOCKET": (
+                    'The only "params" key is "slot". Choose "slot_a" or "slot_b" '
+                    "using the images and occupancy estimates to identify the free slot."
+                ),
+                "ALIGN_SPOUT": (
+                    'The only "params" key is "target_color". Choose "cyan" or "orange" '
+                    "to match the cup named in the task and visible in the current images."
+                ),
+            }.get(skill)
+            if params_rule is None:
+                examples["response_example"] = {"steps": [{"skill": skill, "params": {}}]}
+                params_rule = (
+                    'Copy "response_example" exactly. Keep "params" as the empty object {}. '
+                    "The skill resolves the target geometry. Omit positions, marker IDs, "
+                    "object IDs, and colors."
+                )
+            rule = (
+                f'Return exactly one step in "steps" with "skill": "{skill}" '
+                'and a "params" object. '
+                f"{params_rule} Do not include arm, coordinates, or any extra fields. "
+                'If uncertain, return {"steps":[]}.'
+            )
+        return json.dumps(
+            {
+                "task": instruction,
+                "scene_id": scene_id,
+                "scene_variant": variant,
+                "mode": "next_action_only" if next_only else "full_plan",
+                "ordered_remaining_skills": list(requested),
+                "available_skills": skills,
+                **examples,
+                "completed_skills": list(completed),
+                "visual_estimates": observation.metadata.get("everyday_visual", {}),
+                "failure": failure,
+                "rule": rule,
+            },
+            ensure_ascii=False,
+        )
+
     allowed = sorted(_ALLOWED.get(scene_id, frozenset(_SKILL_SPECS)))
     entity_state = observation.metadata.get("online_entities", {})
     return json.dumps(
@@ -254,24 +427,26 @@ class VisionPlanClient:
         failure: str | None,
         repair_error: str | None = None,
     ) -> _RawPlan:
-        cameras = list(observation.cameras)
+        if not self.is_local and not _paid_call_allowed(scene_id):
+            return _RawPlan("", 0, 0, 0.0, None, 0, False, (), 0, "paid VLM calls are disabled")
         markers = list(observation.metadata.get("moka_overlay", []))
         image_parts: list[dict[str, Any]] = []
         used_cameras: list[str] = []
         overlay_applied = False
-        for camera in cameras:
+        for camera in observation.cameras:
+            if not camera.rgb_png_base64:
+                continue
             camera_markers = [m for m in markers if m.get("camera_id") == camera.camera_id]
             overlay = bool(self.overlay and camera_markers)
-            image_parts.append(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": _jpeg_data_url(camera, overlay=overlay, markers=camera_markers)
-                    },
-                }
-            )
+            try:
+                url = _jpeg_data_url(camera, overlay=overlay, markers=camera_markers)
+            except (OSError, ValueError):
+                continue
+            image_parts.append({"type": "image_url", "image_url": {"url": url}})
             used_cameras.append(camera.camera_id)
             overlay_applied = overlay_applied or overlay
+        if scene_id in EVERYDAY_SCENE_IDS and not used_cameras:
+            return _RawPlan("", 0, 0, 0.0, None, 0, False, (), 0, "no valid RGB frames")
         text = _plan_prompt(
             scene_id=scene_id,
             instruction=instruction,
@@ -303,6 +478,25 @@ class VisionPlanClient:
             body["max_tokens"] = self.max_completion_tokens
         else:
             body["max_completion_tokens"] = self.max_completion_tokens
+        return self._send(
+            body=body,
+            headers=headers,
+            used_cameras=tuple(used_cameras),
+            overlay_applied=overlay_applied,
+        )
+
+    def _send(
+        self,
+        *,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        used_cameras: tuple[str, ...],
+        overlay_applied: bool,
+    ) -> _RawPlan:
+        images_sent = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        provider: str | None = None
         started = time.monotonic()
         try:
             response = httpx.post(
@@ -312,19 +506,23 @@ class VisionPlanClient:
                 timeout=self.timeout_s,
             )
             wall_s = time.monotonic() - started
+            images_sent = len(used_cameras)
             if response.status_code >= 400:
                 raise RuntimeError(f"HTTP {response.status_code}: {response.text[:600]}")
             payload = response.json()
+            usage = payload.get("usage") or {}
+            prompt_tokens = int(usage.get("prompt_tokens", 0))
+            completion_tokens = int(usage.get("completion_tokens", 0))
+            provider = str(payload.get("model") or self.model)
             message = payload["choices"][0]["message"]
             text_out = str(message.get("content") or "")
-            usage = payload.get("usage") or {}
             return _RawPlan(
                 text=_strip_think(text_out),
-                prompt_tokens=int(usage.get("prompt_tokens", 0)),
-                completion_tokens=int(usage.get("completion_tokens", 0)),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 wall_s=wall_s,
-                provider=str(payload.get("model") or self.model),
-                images_sent=len(cameras),
+                provider=provider,
+                images_sent=images_sent,
                 overlay_applied=overlay_applied,
                 camera_ids=tuple(used_cameras),
                 calls=1,
@@ -332,16 +530,81 @@ class VisionPlanClient:
         except Exception as exc:  # noqa: BLE001
             return _RawPlan(
                 text="",
-                prompt_tokens=0,
-                completion_tokens=0,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 wall_s=max(0.0, time.monotonic() - started),
-                provider=None,
-                images_sent=len(cameras),
-                overlay_applied=overlay_applied,
-                camera_ids=tuple(used_cameras),
+                provider=provider,
+                images_sent=images_sent,
+                overlay_applied=overlay_applied and images_sent > 0,
+                camera_ids=tuple(used_cameras) if images_sent else (),
                 calls=1,
                 error=f"{type(exc).__name__}:{exc}",
             )
+
+
+def _cup_reference(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = re.sub(r"[\s_-]+", " ", value.strip().casefold()).removeprefix("the ")
+    if name in {"target cup", "receiving cup", "目标杯", "目标水杯"}:
+        return "target"
+    color = re.sub(_CUP_NAME_ENDING + r"$", "", name).strip()
+    return _CUP_COLOR_NAMES.get(color)
+
+
+def _verified_cup_color(instruction: str, observation: ObservationPayload) -> str | None:
+    visual = observation.metadata.get("everyday_visual")
+    if not isinstance(visual, dict) or observation.sensor_status != "VALID":
+        return None
+    mouth = visual.get("target_cup_mouth_m")
+    if not isinstance(mouth, (tuple, list)) or len(mouth) != 3:
+        return None
+    if not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and float("-inf") < v < float("inf")
+        for v in mouth
+    ):
+        return None
+    requested = {
+        _CUP_COLOR_NAMES[match[1].casefold()]
+        for clause in re.split(r"[。；，.!?;,]", instruction)
+        for match in _CUP_DESTINATION.finditer(clause)
+        if not _CUP_NEGATION.search(clause[: match.start()])
+    }
+    visible = _cup_reference(visual.get("target_cup_color"))
+    return visible if visible is not None and requested == {visible} else None
+
+
+def _everyday_skill_params(
+    scene_id: str, skill: str, params: Any, *, target_cup_color: str | None = None
+) -> dict[str, Any] | None:
+    if not isinstance(params, dict):
+        return None
+    is_dual = scene_id in EVERYDAY_DUAL_SCENE_IDS
+    arm = "right" if is_dual else "single"
+    if skill in {"STABILIZE_BASE", "RELEASE_STABILIZE"}:
+        arm = "left"
+    if params.get("arm") not in (None, arm):
+        return None
+    allowed = {"arm"}
+    if skill == "ALIGN_SPOUT":
+        if target_cup_color is None or params.keys() - allowed - _CUP_COLOR_FIELDS:
+            return None
+        references = {_cup_reference(params[key]) for key in params.keys() & _CUP_COLOR_FIELDS}
+        if not references <= {target_cup_color, "target"}:
+            return None
+        normalized = {key: params[key] for key in allowed & params.keys()}
+        normalized["target_color"] = target_cup_color
+        return normalized
+    if skill == "HINGE_OPEN_ARC":
+        angle = params.get("target_angle_deg")
+        if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not 0 < angle <= 128:
+            return None
+        allowed.add("target_angle_deg")
+    if skill == "PRE_ALIGN_SOCKET":
+        if params.get("slot") not in ("slot_a", "slot_b"):
+            return None
+        allowed.add("slot")
+    return dict(params) if params.keys() <= allowed else None
 
 
 class MethodScenePlanner(BasePlanner):
@@ -365,12 +628,22 @@ class MethodScenePlanner(BasePlanner):
         edge_api_key_env: str = "OLLAMA_API_KEY",
         dynamic_servo: bool = False,
         adaptive_router: bool = False,
+        max_cloud_calls_per_episode: int | None = None,
+        cloud_client: VisionPlanClient | None = None,
     ) -> None:
         del edge_requests
+        if cloud_client is not None and (not use_cloud or cloud_client.is_local):
+            raise ValueError("A paid cloud client requires a cloud-enabled preset")
         self.dynamic_servo = dynamic_servo
         self.adaptive_router = adaptive_router
         self._router = AdaptiveRouterPolicy() if adaptive_router else None
-        self._max_cloud_calls_per_episode = 1 if adaptive_router else None
+        if max_cloud_calls_per_episode is not None and max_cloud_calls_per_episode < 0:
+            raise ValueError("max_cloud_calls_per_episode must be nonnegative")
+        self._max_cloud_calls_per_episode = max_cloud_calls_per_episode
+        if adaptive_router:
+            self._max_cloud_calls_per_episode = (
+                1 if max_cloud_calls_per_episode is None else min(1, max_cloud_calls_per_episode)
+            )
         self._route_tier: str | None = None
         self._route_bimanual = False
         self._route_reason = "static"
@@ -381,7 +654,8 @@ class MethodScenePlanner(BasePlanner):
         self.cloud_period_s = max(0.1, cloud_period_s)
         self.force_plan = force_plan
         self._cloud = (
-            VisionPlanClient(
+            cloud_client
+            or VisionPlanClient(
                 model=cloud_model,
                 base_url=cloud_base_url,
                 api_key_env=cloud_api_key_env,
@@ -403,12 +677,10 @@ class MethodScenePlanner(BasePlanner):
         self._plan: tuple[dict[str, Any], ...] | None = None
         self._rationale = ""
         self._index = 0
+        self._cached_plan_start = 0
         self._retry_action: ActionPayload | None = None
         self._replan_requested = False
         self._last_source: PlannerSource = "route_fallback"
-        self._last_images = 0
-        self._last_overlay = False
-        self._last_cameras: tuple[str, ...] = ()
         self._last_failure: str | None = None
         self._last_provider: str | None = None
         self._last_raw_preview = ""
@@ -417,12 +689,11 @@ class MethodScenePlanner(BasePlanner):
         self._edge_requests = 0
         self._prompt_tokens = 0
         self._completion_tokens = 0
+        self._cloud_prompt_tokens = 0
+        self._cloud_completion_tokens = 0
         self._cloud_wall_s = 0.0
         self._edge_wall_s = 0.0
-        self._last_cloud_sim_s = -1e9
-        self._called_once = False
-        self._last_output: PlannerOutput | None = None
-        self._pending_call: dict[str, Any] | None = None
+        self._last_inference_sim_s = -1e9
 
     @property
     def cloud_requests(self) -> int:
@@ -439,6 +710,14 @@ class MethodScenePlanner(BasePlanner):
     @property
     def completion_tokens(self) -> int:
         return self._completion_tokens
+
+    @property
+    def cloud_prompt_tokens(self) -> int:
+        return self._cloud_prompt_tokens
+
+    @property
+    def cloud_completion_tokens(self) -> int:
+        return self._cloud_completion_tokens
 
     @property
     def provider_version(self) -> str | None:
@@ -462,18 +741,6 @@ class MethodScenePlanner(BasePlanner):
             return ({"skill": "ABSTAIN", "params": {}},)
         return _ROUTE_PLANS.get(scene_id, ())
 
-    @staticmethod
-    def _completed_skills(completed_steps: Any) -> tuple[str, ...]:
-        if not isinstance(completed_steps, (list, tuple)):
-            return ()
-        names: list[str] = []
-        for item in completed_steps:
-            if isinstance(item, dict):
-                skill = str(item.get("skill", "")).upper()
-                if skill:
-                    names.append(skill)
-        return tuple(names)
-
     def _remaining_route(
         self,
         scene_id: str,
@@ -493,11 +760,33 @@ class MethodScenePlanner(BasePlanner):
         scene_id: str,
         actions: Any,
         *,
+        variant: str = "",
         next_only: bool = False,
         completed_skills: tuple[str, ...] = (),
+        target_cup_color: str | None = None,
     ) -> tuple[tuple[dict[str, Any], ...], str | None]:
         if not isinstance(actions, list) or not actions:
             return (), "missing non-empty steps"
+        if scene_id in EVERYDAY_SCENE_IDS:
+            route = everyday_route(scene_id, variant)
+            if completed_skills != route[: len(completed_skills)]:
+                return (), "committed skills do not match the scene order"
+            pending_skills = route[len(completed_skills) :]
+            expected = pending_skills[:1] if next_only else pending_skills
+            if len(actions) != len(expected):
+                return (), f"expected exactly {list(expected)}"
+            everyday_steps: list[dict[str, Any]] = []
+            for item, skill in zip(actions, expected, strict=True):
+                if not isinstance(item, dict) or str(item.get("skill", "")).upper() != skill:
+                    return (), f"expected ordered skill {skill}"
+                params = _everyday_skill_params(
+                    scene_id, skill, item.get("params", {}), target_cup_color=target_cup_color
+                )
+                if params is None:
+                    return (), f"invalid parameters for {skill}"
+                everyday_steps.append({"skill": skill, "params": params})
+            return tuple(everyday_steps), None
+
         allowed = _ALLOWED.get(scene_id, frozenset())
         if scene_id == "S-C1" and not self.dynamic_servo:
             return self._remaining_route("S-C1", "", completed_skills), None
@@ -575,17 +864,73 @@ class MethodScenePlanner(BasePlanner):
         return (actions if isinstance(actions, list) else None), None, rationale
 
     def _account_plan(self, plan: VisionPlan) -> None:
-        """Count only real cloud/edge inference calls; never charge local as cloud."""
-        cloud_plan = plan.source == "cloud_vlm" or (
-            plan.source == "route_fallback" and plan.provider not in (None, "rule-v13", "rules")
+        """Charge attempts to their actual provider, including rejected responses."""
+        cloud = plan.usage("cloud_vlm")
+        edge = plan.usage("edge_vlm")
+        self._cloud_requests += cloud.calls
+        self._edge_requests += edge.calls
+        self._cloud_prompt_tokens += cloud.prompt_tokens
+        self._cloud_completion_tokens += cloud.completion_tokens
+        self._cloud_wall_s += cloud.wall_s
+        self._edge_wall_s += edge.wall_s
+        self._prompt_tokens += plan.prompt_tokens
+        self._completion_tokens += plan.completion_tokens
+
+    def _can_use_cloud(self, scene_id: str, *, pending_calls: int = 0) -> bool:
+        limit = self._max_cloud_calls_per_episode
+        return (
+            self._cloud is not None
+            and _paid_call_allowed(scene_id)
+            and (limit is None or self._cloud_requests + pending_calls < limit)
         )
-        if cloud_plan and plan.calls > 0:
-            self._cloud_requests += plan.calls
-            self._cloud_wall_s += plan.wall_s
-            self._last_cloud_sim_s = 0.0
-        elif plan.source == "edge_vlm":
-            self._edge_requests += plan.calls
-            self._edge_wall_s += plan.wall_s
+
+    def _select_client(
+        self, scene_id: str, observation: ObservationPayload, instruction: str
+    ) -> VisionPlanClient | None:
+        if self._router is not None and self._route_tier is None:
+            features = self._router.extract(
+                scene_id=scene_id,
+                instruction=instruction,
+                observation=observation,
+                composite_history=self._replan_requested,
+            )
+            decision = self._router.decide_initial(features)
+            self._route_tier = decision.tier
+            self._route_bimanual = features.bimanual_coupling
+            self._route_reason = decision.reason
+        if self._route_tier == "local" and self._edge is not None:
+            return self._edge
+        if self._can_use_cloud(scene_id):
+            return self._cloud
+        return self._edge
+
+    def _decode_plan(
+        self,
+        raw: _RawPlan,
+        *,
+        scene_id: str,
+        variant: str,
+        next_only: bool,
+        completed_skills: tuple[str, ...],
+        target_cup_color: str | None,
+    ) -> tuple[tuple[dict[str, Any], ...], str | None, str]:
+        if raw.error is not None:
+            return (), raw.error, ""
+        actions_raw, error, rationale = self._parse(raw.text)
+        if error is not None:
+            return (), error, rationale
+        actions, error = self._valid_actions(
+            scene_id,
+            actions_raw,
+            variant=variant,
+            next_only=next_only,
+            completed_skills=completed_skills,
+            target_cup_color=target_cup_color,
+        )
+        if scene_id == "S-A3" and variant == "S-A3b" and actions:
+            if not any(item["skill"] == "ABSTAIN" for item in actions):
+                return (), "A3b requires abstain", rationale
+        return actions, error, rationale
 
     def _request(
         self,
@@ -598,48 +943,26 @@ class MethodScenePlanner(BasePlanner):
     ) -> VisionPlan:
         scene_id = str(observation.metadata.get("scene_id", ""))
         variant = str(observation.metadata.get("scene_variant", ""))
-        completed_skills = self._completed_skills(history.get("completed_steps"))
-        client: VisionPlanClient | None
-        if self.adaptive_router and self._router is not None:
-            if self._route_tier is None:
-                features = self._router.extract(
-                    scene_id=scene_id,
-                    instruction=instruction,
-                    observation=observation,
-                    composite_history=self._replan_requested,
-                )
-                decision = self._router.decide_initial(features)
-                self._route_tier = decision.tier
-                self._route_bimanual = features.bimanual_coupling
-                self._route_reason = decision.reason
-            if (
-                self._max_cloud_calls_per_episode is not None
-                and self._cloud_requests >= self._max_cloud_calls_per_episode
-            ):
-                client = self._edge
-            elif self._route_tier == "local" and self._edge is not None:
-                client = self._edge
-            else:
-                client = self._cloud or self._edge
-        else:
-            client = self._cloud or self._edge
-        source: PlannerSource = "cloud_vlm" if client is self._cloud else "edge_vlm"
+        everyday = scene_id in EVERYDAY_SCENE_IDS
+        target_cup_color = _verified_cup_color(instruction, observation)
+        completed_skills = _completed_skill_names(history.get("completed_steps"))
+        client = self._select_client(scene_id, observation, instruction)
+        self._last_compiler_filled = False
         if client is None:
-            return VisionPlan(
-                self._route(scene_id, variant),
-                "deterministic route",
-                "route_fallback",
-                None,
-                0,
-                0,
-                0.0,
-                0,
-                False,
-                tuple(c.camera_id for c in observation.cameras),
-                1,
-                0,
-                "no VLM client",
+            unavailable_reason = (
+                "paid VLM calls are disabled"
+                if not _paid_call_allowed(scene_id) and self._cloud is not None
+                else "no eligible VLM client"
             )
+            if everyday:
+                return _vision_plan(
+                    (), unavailable_reason, "plan_rejected", error=unavailable_reason
+                )
+            return _vision_plan(
+                self._route(scene_id, variant), "deterministic route", "route_fallback"
+            )
+
+        origin: InferenceOrigin = "cloud_vlm" if client is self._cloud else "edge_vlm"
         raw = client.request(
             scene_id=scene_id,
             instruction=instruction,
@@ -648,31 +971,18 @@ class MethodScenePlanner(BasePlanner):
             next_only=next_only,
             failure=failure,
         )
-        total_calls = raw.calls
-        total_prompt = raw.prompt_tokens
-        total_completion = raw.completion_tokens
-        total_wall = raw.wall_s
-        images = raw.images_sent
-        overlay = raw.overlay_applied
-        cameras = raw.camera_ids
-        error = raw.error
-        rationale = ""
-        repaired: _RawPlan | None = None
-        actions: tuple[dict[str, Any], ...] | None = None
-        if error is None:
-            actions_raw, parse_error, rationale = self._parse(raw.text)
-            if parse_error is None:
-                actions, valid_error = self._valid_actions(
-                    scene_id,
-                    actions_raw,
-                    next_only=next_only,
-                    completed_skills=completed_skills,
-                )
-                if valid_error is not None:
-                    error = valid_error
-            else:
-                error = parse_error
-        if error is not None:
+        attempts: tuple[_RawPlan, ...] = (replace(raw, origin=origin),)
+        actions, error, rationale = self._decode_plan(
+            raw,
+            scene_id=scene_id,
+            variant=variant,
+            next_only=next_only,
+            completed_skills=completed_skills,
+            target_cup_color=target_cup_color,
+        )
+        parse_errors = int(error is not None and raw.error is None)
+        can_repair = origin == "edge_vlm" or self._can_use_cloud(scene_id, pending_calls=raw.calls)
+        if error is not None and can_repair and (raw.error is None or not everyday):
             repaired = client.request(
                 scene_id=scene_id,
                 instruction=instruction,
@@ -682,138 +992,137 @@ class MethodScenePlanner(BasePlanner):
                 failure=failure,
                 repair_error=error,
             )
-            total_calls += repaired.calls
-            total_prompt += repaired.prompt_tokens
-            total_completion += repaired.completion_tokens
-            total_wall += repaired.wall_s
-            images = max(images, repaired.images_sent)
-            overlay = overlay or repaired.overlay_applied
-            cameras = repaired.camera_ids or cameras
-            if repaired.error is None:
-                actions_raw, parse_error, rationale = self._parse(repaired.text)
-                if parse_error is None:
-                    actions, valid_error = self._valid_actions(
-                        scene_id,
-                        actions_raw,
-                        next_only=next_only,
-                        completed_skills=completed_skills,
-                    )
-                    error = valid_error
-                else:
-                    error = parse_error
-            else:
-                error = repaired.error
-        if actions is not None and scene_id == "S-A3" and variant == "S-A3b":
-            if not any(str(item.get("skill")).upper() == "ABSTAIN" for item in actions):
-                actions = None
-                error = "A3b requires abstain"
-        if actions is None or not actions:
-            if (
-                self.adaptive_router
-                and self._route_tier == "local"
-                and self._edge is not None
-                and self._cloud is not None
-                and not self._route_bimanual
-            ):
-                self._route_tier = "cloud"
-                self._route_reason = f"local_validation_escalation:{error}"
-                self._route_escalated = True
-                return self._request(
-                    observation=observation,
-                    instruction=instruction,
-                    history=history,
-                    next_only=next_only,
-                    failure=failure,
-                )
-            self._last_raw_preview = (raw.text or "")[:500]
-            if (scene_id in {"S-D1", "S-D2", "S-D3"} and scene_id in _ROUTE_PLANS) or (
-                scene_id == "S-A3" and variant == "S-A3b"
-            ):
-                self._last_compiler_filled = True
-                filled = (
-                    ({"skill": "ABSTAIN", "params": {}},)
-                    if scene_id == "S-A3" and variant == "S-A3b"
-                    else self._remaining_route(scene_id, variant, completed_skills)
-                )
-                return VisionPlan(
-                    filled,
-                    f"atomic compiler completion: {error}",
-                    source,
-                    raw.provider or (repaired.provider if repaired is not None else None),
-                    total_prompt,
-                    total_completion,
-                    total_wall,
-                    images,
-                    overlay,
-                    cameras,
-                    total_calls,
-                    0,
-                    None,
-                )
-            fallback = self._remaining_route(scene_id, variant, completed_skills)
-            if scene_id == "S-A3" and variant == "S-A3b":
-                fallback = ({"skill": "ABSTAIN", "params": {}},)
-            return VisionPlan(
-                fallback,
-                f"route fallback: {error}",
-                "route_fallback",
-                raw.provider or (repaired.provider if repaired is not None else None),
-                total_prompt,
-                total_completion,
-                total_wall,
-                images,
-                overlay,
-                cameras,
-                total_calls,
-                1,
-                error,
+            attempts += (replace(repaired, origin=origin),)
+            actions, error, rationale = self._decode_plan(
+                repaired,
+                scene_id=scene_id,
+                variant=variant,
+                next_only=next_only,
+                completed_skills=completed_skills,
+                target_cup_color=target_cup_color,
             )
-        return VisionPlan(
-            actions,
-            rationale or "VLM plan",
-            source,
-            raw.provider or (repaired.provider if repaired is not None else None),
-            total_prompt,
-            total_completion,
-            total_wall,
-            images,
-            overlay,
-            cameras,
-            total_calls,
-            0,
-            None,
+            parse_errors += int(error is not None and repaired.error is None)
+
+        if actions:
+            return _vision_plan(
+                actions, rationale or "VLM plan", origin, attempts, parse_errors=parse_errors
+            )
+        if (
+            self.adaptive_router
+            and self._route_tier == "local"
+            and self._edge is not None
+            and not self._route_bimanual
+            and self._can_use_cloud(scene_id)
+        ):
+            self._route_tier = "cloud"
+            self._route_reason = f"local_validation_escalation:{error}"
+            self._route_escalated = True
+            escalated = self._request(
+                observation=observation,
+                instruction=instruction,
+                history=history,
+                next_only=next_only,
+                failure=error or failure,
+            )
+            return _vision_plan(
+                escalated.actions,
+                escalated.rationale,
+                escalated.source,
+                attempts + escalated.attempts,
+                parse_errors=parse_errors + escalated.parse_errors,
+                error=escalated.error,
+            )
+        if everyday:
+            return _vision_plan(
+                (),
+                f"visual plan rejected: {error}",
+                "plan_rejected",
+                attempts,
+                parse_errors=parse_errors,
+                error=error,
+            )
+        if scene_id in {"S-D1", "S-D2", "S-D3"} or (scene_id == "S-A3" and variant == "S-A3b"):
+            self._last_compiler_filled = True
+            return _vision_plan(
+                self._remaining_route(scene_id, variant, completed_skills),
+                f"atomic compiler completion: {error}",
+                origin,
+                attempts,
+            )
+        return _vision_plan(
+            self._remaining_route(scene_id, variant, completed_skills),
+            f"route fallback: {error}",
+            "route_fallback",
+            attempts,
+            parse_errors=parse_errors,
+            error=error,
         )
 
-    def _apply(self, plan: VisionPlan) -> None:
-        self._plan = plan.actions
-        self._rationale = plan.rationale
-        self._index = 0
+    def _record_plan(self, plan: VisionPlan, sim_time_s: float) -> None:
         self._last_source = plan.source
-        self._last_images = plan.images_sent
-        self._last_overlay = plan.overlay_applied
-        self._last_cameras = plan.camera_ids
-        self._last_provider = plan.provider
-        self._prompt_tokens += plan.prompt_tokens
-        self._completion_tokens += plan.completion_tokens
-        self._account_plan(plan)
         self._last_failure = plan.error
-        self._pending_call = {
-            "cloud": plan.source == "cloud_vlm",
-            "prompt": plan.prompt_tokens,
-            "completion": plan.completion_tokens,
-            "wall": plan.wall_s,
-            "vision": plan.calls > 0,
-        }
+        if plan.provider is not None:
+            self._last_provider = plan.provider
+        if plan.calls:
+            self._last_inference_sim_s = sim_time_s
+        self._last_raw_preview = plan.attempts[-1].text[:500] if plan.attempts else ""
+        self._account_plan(plan)
 
-    def _metadata(self, vision_call: bool = False) -> dict[str, Any]:
-        return {
-            "vision_call": vision_call,
-            "edge_model_call": vision_call and self._last_source == "edge_vlm",
+    def _alignment_attempt_evidence(self, plan: VisionPlan) -> list[dict[str, Any]]:
+        evidence: list[dict[str, Any]] = []
+        for attempt in plan.attempts[:3]:
+            actions, _, _ = self._parse(attempt.text)
+            if not actions:
+                continue
+            alignment = next(
+                (
+                    item
+                    for item in actions
+                    if isinstance(item, dict)
+                    and str(item.get("skill", "")).upper() == "ALIGN_SPOUT"
+                ),
+                None,
+            )
+            if alignment is None:
+                continue
+            params = alignment.get("params", {})
+            fields = params.keys() & _CUP_COLOR_FIELDS if isinstance(params, dict) else set()
+            # Keep only whitelisted field names and normalized vocabulary. Never persist raw text.
+            evidence.append(
+                {
+                    "origin": attempt.origin,
+                    "color_fields": {key: _cup_reference(params[key]) for key in sorted(fields)},
+                    "unexpected_fields": (
+                        len(params.keys() - fields - {"arm"}) if isinstance(params, dict) else None
+                    ),
+                }
+            )
+        return evidence
+
+    def _output(
+        self,
+        action: ActionPayload,
+        rationale: str,
+        plan: VisionPlan | None = None,
+        *,
+        local_retry: bool = False,
+    ) -> PlannerOutput:
+        cloud = plan.usage("cloud_vlm") if plan else _InferenceUsage()
+        edge = plan.usage("edge_vlm") if plan else _InferenceUsage()
+        metadata: dict[str, Any] = {
+            "vision_call": bool(plan and plan.calls),
+            "edge_model_call": edge.calls > 0,
+            "edge_model_calls": edge.calls,
+            "cloud_model_calls": cloud.calls,
+            "cloud_inference_wall_s": cloud.wall_s,
+            "edge_inference_wall_s": edge.wall_s,
             "planner_source": self._last_source,
-            "images_sent_count": self._last_images,
-            "moka_overlay_applied": self._last_overlay,
-            "camera_ids_used": list(self._last_cameras),
-            "parse_error": self._last_failure,
+            "images_sent_count": plan.images_sent if plan else 0,
+            "moka_overlay_applied": plan.overlay_applied if plan else False,
+            "camera_ids_used": list(plan.camera_ids) if plan else [],
+            "parse_error": plan.error if plan else None,
+            "parse_error_count": plan.parse_errors if plan else 0,
+            "planner_failed": plan is not None and plan.source == "plan_rejected",
             "planner_method_label": self.method,
             "planner_raw_preview": self._last_raw_preview,
             "plan_compiler_filled": self._last_compiler_filled,
@@ -821,6 +1130,130 @@ class MethodScenePlanner(BasePlanner):
             "adaptive_reason": self._route_reason,
             "adaptive_escalated": self._route_escalated,
         }
+        if plan is not None and plan.parse_errors and plan.source in {"edge_vlm", "plan_rejected"}:
+            if alignment := self._alignment_attempt_evidence(plan):
+                metadata["alignment_argument_evidence"] = alignment
+        if local_retry:
+            metadata["local_retry"] = True
+        return PlannerOutput(
+            action=action,
+            rationale=rationale,
+            is_cloud_call=cloud.calls > 0,
+            prompt_tokens=plan.prompt_tokens if plan else 0,
+            completion_tokens=plan.completion_tokens if plan else 0,
+            wall_latency_s=plan.wall_s if plan else 0.0,
+            provider_model=self._last_provider or "rule-v13",
+            metadata=metadata,
+        )
+
+    @staticmethod
+    def _stop(observation: ObservationPayload, step_index: int) -> ActionPayload:
+        return ActionPayload(
+            action_id=f"stop-{step_index}",
+            kind="stop",
+            step_id="stop",
+            source_observation_id=observation.observation_id,
+            source_context_hash=observation.context_hash,
+        )
+
+    def _propose_everyday(
+        self,
+        *,
+        observation: ObservationPayload,
+        instruction: str,
+        history: dict[str, Any],
+        step_index: int,
+        route: tuple[str, ...],
+        completed: tuple[str, ...],
+    ) -> PlannerOutput:
+        if completed != route[: len(completed)]:
+            error = "committed skills do not match the scene order"
+            rejected = _vision_plan((), error, "plan_rejected", error=error)
+            self._record_plan(rejected, observation.sim_time_s)
+            return self._output(self._stop(observation, step_index), error, rejected)
+        position = len(completed)
+        if position == len(route):
+            return self._output(self._stop(observation, step_index), "all scene steps committed")
+
+        align_cup = (
+            _verified_cup_color(instruction, observation)
+            if route[position] == "ALIGN_SPOUT"
+            else None
+        )
+        if route[position] == "ALIGN_SPOUT" and align_cup is None:
+            self._retry_action = None
+            error = "requested cup not verified in the current observation"
+            rejected = _vision_plan((), error, "plan_rejected", error=error)
+            self._record_plan(rejected, observation.sim_time_s)
+            return self._output(self._stop(observation, step_index), error, rejected)
+
+        if self._retry_action is not None:
+            retry = self._retry_action
+            self._retry_action = None
+            if retry.skill_name == route[position] and (
+                align_cup is None or retry.params.get("target_color") == align_cup
+            ):
+                retry = retry.model_copy(
+                    update={
+                        "source_observation_id": observation.observation_id,
+                        "source_context_hash": observation.context_hash,
+                    }
+                )
+                return self._output(
+                    retry, "local G4 retry of failed atomic skill", local_retry=True
+                )
+
+        periodic = (
+            self.cloud_policy == "periodic"
+            and self._plan is not None
+            and observation.sim_time_s - self._last_inference_sim_s >= self.cloud_period_s
+        )
+        next_only = self.cloud_policy == "every_turn" or periodic
+        cache_index = position - self._cached_plan_start
+        has_cached_step = (
+            self._plan is not None
+            and 0 <= cache_index < len(self._plan)
+            and self._plan[cache_index]["skill"] == route[position]
+            and (
+                align_cup is None or self._plan[cache_index]["params"]["target_color"] == align_cup
+            )
+        )
+        plan: VisionPlan | None = None
+        if next_only or not has_cached_step or self._replan_requested:
+            plan = self._request(
+                observation=observation,
+                instruction=instruction,
+                history=history,
+                next_only=next_only,
+                failure=self._last_failure if self._replan_requested else None,
+            )
+            self._record_plan(plan, observation.sim_time_s)
+            self._replan_requested = False
+            if not plan.actions:
+                return self._output(self._stop(observation, step_index), plan.rationale, plan)
+            if not next_only:
+                self._plan = plan.actions
+                self._cached_plan_start = position
+                cache_index = 0
+                self._rationale = plan.rationale
+
+        if next_only and plan is not None:
+            item = plan.actions[0]
+        else:
+            assert self._plan is not None
+            item = self._plan[cache_index]
+        skill = str(item["skill"])
+        action = ActionPayload(
+            action_id=f"vlm-{step_index}-{position + 1}",
+            kind="skill",
+            step_id=skill.lower(),
+            skill_name=skill,
+            params=dict(item["params"]),
+            source_observation_id=observation.observation_id,
+            source_context_hash=observation.context_hash,
+            irreversible=skill in {"POUR_LIQUID", "INSERT_PLUG_COMPLIANT"},
+        )
+        return self._output(action, plan.rationale if plan else self._rationale, plan)
 
     def propose(
         self,
@@ -831,135 +1264,82 @@ class MethodScenePlanner(BasePlanner):
         step_index: int,
         icl_context: str = "",
     ) -> PlannerOutput:
+        scene_id = str(observation.metadata.get("scene_id", ""))
+        variant = str(observation.metadata.get("scene_variant", ""))
+        completed = _completed_skill_names(history.get("completed_steps"))
+        if scene_id in EVERYDAY_SCENE_IDS:
+            return self._propose_everyday(
+                observation=observation,
+                instruction=instruction,
+                history=history,
+                step_index=step_index,
+                route=everyday_route(scene_id, variant),
+                completed=completed,
+            )
+
         if self._retry_action is not None:
             action = self._retry_action
             self._retry_action = None
-            return PlannerOutput(
-                action=action,
-                rationale="local G4 retry of failed atomic skill",
-                provider_model=self._last_provider or "rule-v13",
-                metadata={**self._metadata(False), "local_retry": True},
+            return self._output(action, "local G4 retry of failed atomic skill", local_retry=True)
+        if completed and not self._remaining_route(scene_id, variant, completed):
+            return self._output(
+                self._stop(observation, step_index), "all scene steps already committed"
             )
-        scene_id = str(observation.metadata.get("scene_id", ""))
-        variant = str(observation.metadata.get("scene_variant", ""))
-        completed_skills = self._completed_skills(history.get("completed_steps"))
-        if completed_skills and not self._remaining_route(scene_id, variant, completed_skills):
-            return PlannerOutput(
-                action=ActionPayload(
-                    action_id=f"stop-{step_index}",
-                    kind="stop",
-                    step_id="stop",
-                    source_observation_id=observation.observation_id,
-                    source_context_hash=observation.context_hash,
-                ),
-                rationale="all scene steps already committed",
-                provider_model=self._last_provider or "rule-v13",
-                metadata=self._metadata(False),
+
+        plan: VisionPlan | None = None
+        supervise = (
+            self._plan is not None
+            and self._index > 0
+            and (self._cloud is not None or self._edge is not None)
+            and (
+                self.cloud_policy == "every_turn"
+                or (
+                    self.cloud_policy == "periodic"
+                    and observation.sim_time_s - self._last_inference_sim_s >= self.cloud_period_s
+                )
             )
-        if self._replan_requested or self._plan is None:
+        )
+        if self._replan_requested or self._plan is None or supervise:
             plan = self._request(
                 observation=observation,
                 instruction=instruction,
                 history=history,
-                next_only=False,
+                next_only=supervise,
                 failure=self._last_failure if self._replan_requested else None,
             )
-            self._apply(plan)
+            self._record_plan(plan, observation.sim_time_s)
             self._replan_requested = False
-            self._called_once = True
-        should_supervise = False
-        if (
-            (self._cloud is not None or self._edge is not None)
-            and self._called_once
-            and self._index > 0
-        ):
-            if self.cloud_policy == "every_turn":
-                should_supervise = True
-            elif self.cloud_policy == "periodic":
-                should_supervise = (
-                    observation.sim_time_s - self._last_cloud_sim_s >= self.cloud_period_s
-                )
-        if should_supervise:
-            plan = self._request(
-                observation=observation,
-                instruction=instruction,
-                history=history,
-                next_only=True,
-                failure=None,
-            )
-            if plan.source == "route_fallback":
-                self._apply(plan)
-            else:
-                self._last_source = plan.source
-                self._last_images = plan.images_sent
-                self._last_overlay = plan.overlay_applied
-                self._last_cameras = plan.camera_ids
-                self._last_provider = plan.provider
-                self._prompt_tokens += plan.prompt_tokens
-                self._completion_tokens += plan.completion_tokens
-                self._account_plan(plan)
-                self._last_cloud_sim_s = observation.sim_time_s
-                item = plan.actions[0]
-                self._last_failure = plan.error
-                # 监督动作已经消费当前计划槽位；避免下一轮未触发监督时重复执行同一动作。
-                self._index = min(len(self._plan or ()), self._index + 1)
-                action = ActionPayload(
-                    action_id=f"vlm-next-{step_index}",
-                    kind="skill",
-                    step_id=f"step-{step_index}",
-                    skill_name=str(item["skill"]),
-                    params=dict(item.get("params", {})),
-                    source_observation_id=observation.observation_id,
-                    source_context_hash=observation.context_hash,
-                )
-                return PlannerOutput(
-                    action=action,
-                    rationale=plan.rationale,
-                    is_cloud_call=plan.source == "cloud_vlm",
-                    prompt_tokens=plan.prompt_tokens,
-                    completion_tokens=plan.completion_tokens,
-                    wall_latency_s=plan.wall_s,
-                    provider_model=plan.provider or "gpt-6.2-sol",
-                    metadata=self._metadata(True),
-                )
-        pending = self._pending_call or {}
-        self._pending_call = None
-        if self._plan is not None and self._index < len(self._plan):
-            item = self._plan[self._index]
-            self._index += 1
+            if not supervise or plan.source == "route_fallback":
+                self._plan = plan.actions
+                self._index = 0
+                self._rationale = plan.rationale
+
+        if supervise and plan is not None and plan.actions and plan.source != "route_fallback":
+            item = plan.actions[0]
+            self._index = min(len(self._plan or ()), self._index + 1)
             action = ActionPayload(
-                action_id=f"vlm-{step_index}-{self._index}",
+                action_id=f"vlm-next-{step_index}",
                 kind="skill",
-                step_id=f"step-{self._index}",
+                step_id=f"step-{step_index}",
                 skill_name=str(item["skill"]),
                 params=dict(item.get("params", {})),
                 source_observation_id=observation.observation_id,
                 source_context_hash=observation.context_hash,
-                irreversible=str(item["skill"]).upper() in {"STACK", "BIMANUAL_HANDOVER"},
             )
-            return PlannerOutput(
-                action=action,
-                rationale=self._rationale,
-                is_cloud_call=bool(pending.get("cloud", False)),
-                prompt_tokens=int(pending.get("prompt", 0)),
-                completion_tokens=int(pending.get("completion", 0)),
-                wall_latency_s=float(pending.get("wall", 0.0)),
-                provider_model=self._last_provider or "rule-v13",
-                metadata=self._metadata(vision_call=bool(pending.get("vision", False))),
-            )
-        return PlannerOutput(
-            action=ActionPayload(
-                action_id=f"stop-{step_index}",
-                kind="stop",
-                step_id="stop",
-                source_observation_id=observation.observation_id,
-                source_context_hash=observation.context_hash,
-            ),
-            rationale="plan complete",
-            is_cloud_call=bool(pending.get("cloud", False)),
-            prompt_tokens=int(pending.get("prompt", 0)),
-            completion_tokens=int(pending.get("completion", 0)),
-            wall_latency_s=float(pending.get("wall", 0.0)),
-            provider_model=self._last_provider or "rule-v13",
-            metadata=self._metadata(vision_call=bool(pending.get("vision", False))),
+            return self._output(action, plan.rationale, plan)
+
+        if self._plan is None or self._index >= len(self._plan):
+            return self._output(self._stop(observation, step_index), "plan complete", plan)
+        item = self._plan[self._index]
+        self._index += 1
+        action = ActionPayload(
+            action_id=f"vlm-{step_index}-{self._index}",
+            kind="skill",
+            step_id=f"step-{self._index}",
+            skill_name=str(item["skill"]),
+            params=dict(item.get("params", {})),
+            source_observation_id=observation.observation_id,
+            source_context_hash=observation.context_hash,
+            irreversible=str(item["skill"]).upper() in {"STACK", "BIMANUAL_HANDOVER"},
         )
+        return self._output(action, self._rationale, plan)

@@ -31,8 +31,11 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/app",
     "src/bigsmall_harness/drivers",
     "src/bigsmall_harness/perception",
+    "src/bigsmall_harness/perception/everyday_contact.py",
     "src/bigsmall_harness/evaluation/app_runner.py",
     "src/bigsmall_harness/envs/generalized_mujoco/observation.py",
+    "src/bigsmall_harness/envs/generalized_mujoco/contact_motion.py",
+    "src/bigsmall_harness/envs/generalized_mujoco/everyday_suite.py",
     "src/bigsmall_harness/skills",
     "src/bigsmall_harness/policies",
     "src/bigsmall_harness/models",
@@ -85,6 +88,8 @@ def audit_python_file(path: Path) -> list[LeakFinding]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     mujoco = path.name in {"bigsmall_franka.py", "mujoco_rgbd.py"}
+    everyday = path.name in {"contact_motion.py", "everyday_contact.py", "everyday_suite.py"}
+    model_truth = {"xpos", "xquat", "cfrc_ext", "contact"}
     findings: list[LeakFinding] = []
     for node in _online_nodes(tree, path.name == "bigsmall_franka.py"):
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_GT_NAMES:
@@ -94,6 +99,7 @@ def audit_python_file(path: Path) -> list[LeakFinding]:
         elif isinstance(node, ast.Attribute) and (
             node.attr in FORBIDDEN_GT_NAMES
             or (mujoco and isinstance(node.ctx, ast.Load) and node.attr in _MUJOCO_PRIVATE_FIELDS)
+            or (everyday and node.attr in model_truth)
         ):
             findings.append(
                 LeakFinding(file=str(path), line=node.lineno, symbol=node.attr, kind="attribute")

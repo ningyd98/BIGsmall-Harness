@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import closing
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -26,28 +27,27 @@ from bigsmall_harness.studio.v13_console import register_v13_routes  # noqa: E40
 
 def test_v13_studio_routes_reset_camera_step_evaluate() -> None:
     app = FastAPI()
-    register_v13_routes(app)
-    client = TestClient(app)
-    catalog = client.get("/api/v13/scenes")
-    assert catalog.status_code == 200
-    assert len(catalog.json()["scenes"]) == 9
-    reset = client.post(
-        "/api/v13/reset",
-        json={"scene_id": "S-A1", "seed": 2026128100, "ood_mode": "none"},
-    )
-    assert reset.status_code == 200
-    state = reset.json()
-    assert state["scene_id"] == "S-A1"
-    assert len(state["cameras"]) == 2
-    camera = client.get("/api/v13/camera/overhead_rgbd.png")
-    assert camera.status_code == 200
-    assert camera.content.startswith(b"\x89PNG")
-    step = client.post("/api/v13/step", json={"skill": "SCAN", "params": {}})
-    assert step.status_code == 200
-    assert step.json()["last_result"]["accepted"] is True
-    evaluation = client.post("/api/v13/evaluate")
-    assert evaluation.status_code == 200
-    assert "physical_success" in evaluation.json()
+    with closing(register_v13_routes(app)), TestClient(app) as client:
+        catalog = client.get("/api/v13/scenes")
+        assert catalog.status_code == 200
+        assert sum(not scene.get("everyday") for scene in catalog.json()["scenes"]) == 9
+        reset = client.post(
+            "/api/v13/reset",
+            json={"scene_id": "S-A1", "seed": 2026128100, "ood_mode": "none"},
+        )
+        assert reset.status_code == 200
+        state = reset.json()
+        assert state["scene_id"] == "S-A1"
+        assert len(state["cameras"]) == 2
+        camera = client.get("/api/v13/camera/overhead_rgbd.png")
+        assert camera.status_code == 200
+        assert camera.content.startswith(b"\x89PNG")
+        step = client.post("/api/v13/step", json={"skill": "SCAN", "params": {}})
+        assert step.status_code == 200
+        assert step.json()["last_result"]["accepted"] is True
+        evaluation = client.post("/api/v13/evaluate")
+        assert evaluation.status_code == 200
+        assert "physical_success" in evaluation.json()
 
 
 def test_method_planner_abstains_on_a3b_and_plans_a1() -> None:

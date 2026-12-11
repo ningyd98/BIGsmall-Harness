@@ -7,7 +7,21 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SceneFamily = Literal["single_arm", "dual_arm"]
-SceneShape = Literal["box", "cylinder", "rod", "bowl", "drawer", "platform"]
+SceneShape = Literal[
+    "box",
+    "cylinder",
+    "rod",
+    "bowl",
+    "drawer",
+    "platform",
+    "laptop_base",
+    "laptop_lid",
+    "kettle",
+    "cup",
+    "bead",
+    "power_strip",
+    "plug",
+]
 OODDimension = Literal["OOD-1", "OOD-2", "OOD-3", "OOD-4"]
 OOD_MODE = Literal["none", "OOD-1", "OOD-2", "OOD-3", "OOD-4", "ALL"]
 
@@ -24,6 +38,10 @@ CORE_SCENE_IDS: tuple[str, ...] = (
 )
 SINGLE_ARM_SCENE_IDS: tuple[str, ...] = CORE_SCENE_IDS[:6]
 DUAL_ARM_SCENE_IDS: tuple[str, ...] = CORE_SCENE_IDS[6:]
+EVERYDAY_SINGLE_SCENE_IDS: tuple[str, ...] = ("S-F1", "S-F2", "S-F3")
+EVERYDAY_DUAL_SCENE_IDS: tuple[str, ...] = ("S-F1b", "S-F2b", "S-F3b")
+EVERYDAY_SCENE_IDS = EVERYDAY_SINGLE_SCENE_IDS + EVERYDAY_DUAL_SCENE_IDS
+ALL_SCENE_IDS = CORE_SCENE_IDS + EVERYDAY_SCENE_IDS
 SCENE_VARIANTS: dict[str, tuple[str, ...]] = {
     "S-A3": ("S-A3a", "S-A3b"),
     "S-D2": ("S-D2-support",),
