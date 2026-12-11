@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +51,9 @@ from bigsmall_harness.schemas import (
     ProvenanceRecord,
     TransportKind,
 )
+
+if TYPE_CHECKING:
+    from bigsmall_harness.runtime.generalized_planner import VisionPlanClient
 
 DEFAULT_MANIPULATION_RECOVERY_NODES: tuple[ActionNode, ...] = (
     ActionNode(
@@ -103,6 +106,7 @@ class AgentPresetConfig(BaseModel):
     cloud_model: str = "gpt-6.2-sol"
     cloud_base_url: str = "https://api.openai.com/v1"
     cloud_api_key_env: str = "OPENAI_API_KEY"
+    require_paid_budget: bool = False
     edge_backend: str = "rules"
     edge_model: str = "qwen3-vl-candidate:4b-instruct"
     edge_base_url: str = "http://127.0.0.1:11434/v1"
@@ -143,7 +147,10 @@ class AgentPresetConfig(BaseModel):
     icl_package_path: str | None = None
 
     def config_sha256(self) -> str:
-        raw = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        data = self.model_dump(mode="json")
+        if not self.require_paid_budget:
+            data.pop("require_paid_budget")
+        raw = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -198,7 +205,13 @@ def load_eval_matrix(path: Path) -> tuple[EvalMatrixSpec, tuple[AgentPresetConfi
     return spec, tuple(presets)
 
 
-def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
+def _build_planner(
+    preset: AgentPresetConfig, *, cloud_client: VisionPlanClient | None = None
+) -> BasePlanner:
+    if preset.require_paid_budget and cloud_client is None:
+        raise ValueError("This experiment preset requires the guarded Exp 12-Cloud runner")
+    if cloud_client is not None and preset.planner_kind != "generalized_scene":
+        raise ValueError("A guarded vision client requires a generalized planner")
     if preset.planner_kind == "hold":
         return HoldPlanner(hold_steps=min(2, preset.max_turns))
     if preset.planner_kind == "scripted_pick_place":
@@ -222,6 +235,7 @@ def _build_planner(preset: AgentPresetConfig) -> BasePlanner:
             dynamic_servo=preset.dynamic_servo,
             adaptive_router=preset.adaptive_router,
             max_cloud_calls_per_episode=preset.max_cloud_calls,
+            cloud_client=cloud_client,
         )
     return OpenAICompatPlanner(
         model=preset.model,

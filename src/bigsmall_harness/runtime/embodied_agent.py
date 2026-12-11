@@ -112,6 +112,7 @@ class EmbodiedAgent:
         failure_reason: str | None = None
         local_retries_used = 0
         planner_source: str | None = None
+        adaptive_turns: list[dict[str, Any]] = []
         images_sent_count = 0
         moka_overlay_applied = False
         camera_ids_used: list[str] = []
@@ -154,6 +155,22 @@ class EmbodiedAgent:
                     )
                 )
                 edge_plan = edge_calls > 0
+                tier = proposal.metadata.get("adaptive_tier")
+                if (
+                    isinstance(tier, str)
+                    and tier in {"local", "cloud"}
+                    and (edge_calls or cloud_calls)
+                ):
+                    adaptive_turns.append(
+                        {
+                            "turn": turn_idx,
+                            "tier": tier,
+                            "reason": proposal.metadata.get("adaptive_reason"),
+                            "escalated": proposal.metadata.get("adaptive_escalated", False),
+                            "cloud_requests": cloud_calls,
+                            "edge_requests": edge_calls,
+                        }
+                    )
             elif proposal.is_cloud_call:
                 cloud_requests += 1
                 cloud_wall_s += max(0.0, proposal.wall_latency_s)
@@ -579,6 +596,7 @@ class EmbodiedAgent:
             provenance=provenance,
             native_metrics={
                 **metrics,
+                **({"adaptive_turns": adaptive_turns} if adaptive_turns else {}),
                 "ft_shield_blocks": ft_blocks,
                 "context_compressions": context_engine.compressions_performed,
                 "parse_errors": parse_errors,

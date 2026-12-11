@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +29,7 @@ from bigsmall_harness.schemas import EpisodeResultV1, ProvenanceRecord
 
 if TYPE_CHECKING:
     from bigsmall_harness.envs.generalized_mujoco.adapter import GeneralizedMujocoAdapter
+    from bigsmall_harness.runtime import BasePlanner
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,7 @@ class ExperimentRunner:
         adapter_factory: Callable[..., GeneralizedMujocoAdapter] | None = None,
         repo_root: Path | None = None,
         telemetry_interval_s: float | None = None,
+        planner_factory: Callable[[AgentPresetConfig, str], BasePlanner] | None = None,
     ) -> None:
         if telemetry_interval_s is not None and (
             not math.isfinite(telemetry_interval_s) or telemetry_interval_s <= 0
@@ -213,6 +215,7 @@ class ExperimentRunner:
         self.results_root = results_root.resolve()
         self.adapter_kwargs = dict(adapter_kwargs or {})
         self.adapter_factory = adapter_factory
+        self.planner_factory = planner_factory
         self.repo_root = (repo_root or Path(__file__).resolve().parents[3]).resolve()
 
     def run(
@@ -227,11 +230,15 @@ class ExperimentRunner:
         resume_from: str | None = None,
         dry_run: bool = False,
         max_cases: int | None = None,
+        tasks_by_agent: Mapping[str, tuple[str, ...]] | None = None,
+        pause_after_case: Callable[[], str | None] | None = None,
     ) -> dict[str, Any]:
+        selected_tasks = tasks_by_agent or {}
         cases = [
             (preset, task_id, seed)
             for preset in presets
-            for task_id in task_ids
+            for task_id in selected_tasks.get(preset.agent_id, task_ids)
+            if task_id in task_ids
             for seed in seeds_by_task.get(task_id, ())
         ][: max_cases or None]
         if dry_run:
@@ -316,7 +323,11 @@ class ExperimentRunner:
                     enable_compliance=preset.enable_compliance,
                 )
                 agent = EmbodiedAgent(
-                    planner=_build_planner(preset),
+                    planner=(
+                        _build_planner(preset)
+                        if self.planner_factory is None
+                        else self.planner_factory(preset, case_id)
+                    ),
                     pipeline=_build_pipeline(preset, seed=seed),
                     config=AgentRunConfig(
                         agent_id=preset.agent_id,
@@ -402,6 +413,10 @@ class ExperimentRunner:
                     f"cost=${cost:.4f} wall={time.monotonic() - started:.2f}s",
                     flush=True,
                 )
+                if pause_after_case is not None:
+                    paused_reason = pause_after_case()
+                    if paused_reason is not None:
+                        break
                 errors = sum(1 for item in results if item.status == "ERROR")
                 if len(results) >= 20 and errors / len(results) > budget.max_infra_error_rate:
                     paused_reason = "INFRA_ERROR_RATE_ABOVE_5_PERCENT"

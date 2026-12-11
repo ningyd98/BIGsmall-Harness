@@ -478,6 +478,21 @@ class VisionPlanClient:
             body["max_tokens"] = self.max_completion_tokens
         else:
             body["max_completion_tokens"] = self.max_completion_tokens
+        return self._send(
+            body=body,
+            headers=headers,
+            used_cameras=tuple(used_cameras),
+            overlay_applied=overlay_applied,
+        )
+
+    def _send(
+        self,
+        *,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        used_cameras: tuple[str, ...],
+        overlay_applied: bool,
+    ) -> _RawPlan:
         images_sent = 0
         prompt_tokens = 0
         completion_tokens = 0
@@ -614,8 +629,11 @@ class MethodScenePlanner(BasePlanner):
         dynamic_servo: bool = False,
         adaptive_router: bool = False,
         max_cloud_calls_per_episode: int | None = None,
+        cloud_client: VisionPlanClient | None = None,
     ) -> None:
         del edge_requests
+        if cloud_client is not None and (not use_cloud or cloud_client.is_local):
+            raise ValueError("A paid cloud client requires a cloud-enabled preset")
         self.dynamic_servo = dynamic_servo
         self.adaptive_router = adaptive_router
         self._router = AdaptiveRouterPolicy() if adaptive_router else None
@@ -636,7 +654,8 @@ class MethodScenePlanner(BasePlanner):
         self.cloud_period_s = max(0.1, cloud_period_s)
         self.force_plan = force_plan
         self._cloud = (
-            VisionPlanClient(
+            cloud_client
+            or VisionPlanClient(
                 model=cloud_model,
                 base_url=cloud_base_url,
                 api_key_env=cloud_api_key_env,

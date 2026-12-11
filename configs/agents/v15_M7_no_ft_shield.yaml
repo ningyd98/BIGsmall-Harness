@@ -22,6 +22,7 @@ camera_policy: all
 moka_overlay: true
 replan_on_failure: false
 use_cloud: true
+require_paid_budget: true
 max_cloud_calls: 2
 cloud_model: gpt-6.2-sol
 cloud_base_url: https://api.openai.com/v1
