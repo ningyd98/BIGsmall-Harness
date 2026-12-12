@@ -65,6 +65,8 @@ class ModelResponse:
     latency_ms: float
     tokens: int
     model: str
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 class ModelUnavailableError(RuntimeError):
@@ -416,13 +418,21 @@ class ModelGateway:
         messages: list[dict[str, Any]],
         *,
         camera_content: dict[str, Any] | None = None,
+        response_format: dict[str, Any] | None = None,
+        max_output_tokens: int | None = None,
         update_tier: bool = False,
     ) -> ModelResponse:
         """仅使用边端模型，并按需记录本次请求的路由层级。"""
         last_error: Exception | None = None
         for profile in self._edge:
             try:
-                response = self._request(profile, messages, camera_content=camera_content)
+                response = self._request(
+                    profile,
+                    messages,
+                    camera_content=camera_content,
+                    response_format=response_format,
+                    max_output_tokens=max_output_tokens,
+                )
             except (ModelUnavailableError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 last_error = exc
             else:
@@ -466,6 +476,8 @@ class ModelGateway:
         messages: list[dict[str, Any]],
         *,
         camera_content: dict[str, Any] | None,
+        response_format: dict[str, Any] | None = None,
+        max_output_tokens: int | None = None,
     ) -> ModelResponse:
         with self._lock:
             runtime_key = self._runtime_api_keys.get(profile)
@@ -484,6 +496,12 @@ class ModelGateway:
                 payload["format"] = "json"
         elif profile.reasoning_effort is not None:
             payload["reasoning_effort"] = profile.reasoning_effort
+        if response_format is not None and profile.provider != "ollama":
+            payload["response_format"] = response_format
+        if max_output_tokens is not None and profile.provider != "ollama":
+            if max_output_tokens < 1:
+                raise ValueError("max_output_tokens must be positive")
+            payload["max_tokens"] = max_output_tokens
         start = self._monotonic()
         budget_s = profile.max_latency_ms / 1000.0
         try:
@@ -502,6 +520,7 @@ class ModelGateway:
             raise
         if latency_ms >= profile.max_latency_ms:
             raise _LatencyBudgetExceeded("model response exceeded its latency budget")
+        prompt_tokens = completion_tokens = None
         try:
             body = response.json()
             if profile.provider == "ollama":
@@ -509,7 +528,10 @@ class ModelGateway:
                 tokens = (body.get("prompt_eval_count") or 0) + (body.get("eval_count") or 0)
             else:
                 text = body["choices"][0]["message"]["content"]
-                tokens = (body.get("usage") or {}).get("total_tokens") or 0
+                usage = body.get("usage") or {}
+                tokens = usage.get("total_tokens") or 0
+                prompt_tokens = usage.get("prompt_tokens")
+                completion_tokens = usage.get("completion_tokens")
         except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
             raise ModelUnavailableError("invalid model response") from exc
         if not isinstance(text, str) or not text.strip():
@@ -520,4 +542,10 @@ class ModelGateway:
             latency_ms=latency_ms,
             tokens=tokens if type(tokens) is int and tokens >= 0 else 0,
             model=profile.model,
+            prompt_tokens=prompt_tokens
+            if type(prompt_tokens) is int and prompt_tokens >= 0
+            else None,
+            completion_tokens=completion_tokens
+            if type(completion_tokens) is int and completion_tokens >= 0
+            else None,
         )

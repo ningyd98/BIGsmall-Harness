@@ -1,0 +1,5 @@
+model: Qwen3-VL-8B-Instruct-4bit
+enable_gate: true
+enable_recovery: true
+enable_safety_shield: true
+enable_context_compression: true

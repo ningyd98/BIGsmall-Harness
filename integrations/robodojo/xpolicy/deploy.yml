@@ -1,0 +1,15 @@
+policy_name: bigsmall_harness
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: ee
+gpu_id: null
+eval_batch: false
+agent_config: configs/agents/v16_robodojo_bigsmall_full.yaml
+probe_mode: false
+telemetry_dir: results/v16_robodojo
