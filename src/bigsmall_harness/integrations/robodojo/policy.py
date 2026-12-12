@@ -16,7 +16,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from .middleware_bridge import MiddlewareBridge, visual_changed
-from .omlx_planner import CAMERAS, OMLXPlanner, Plan, encode_views
+from .omlx_planner import CAMERAS, OMLXPlanner, Plan, encode_views, history_view
 from .primitives import Trajectory, interpolate, trajectory, unit_quat
 
 
@@ -217,11 +217,11 @@ class BigSmallRoboDojoPolicy:
         assert self.home is not None
         history, history_images = self.bridge.context()
         images = encode_views(self.views)
+        ee = ",".join(f"{v:.3f}" for v in state)
         prompt = (
             f"Instruction: {self.instruction}\n"
-            f"Measured EE [left xyz,wxyz,g; right xyz,wxyz,g]: {state.round(4).tolist()}\n"
-            f"Previous observations and actions:\n{history}\n{self.feedback}\n"
-            "Select the next primitive from the current three views."
+            f"EE left then right xyz,wxyz,g: {ee}\n"
+            f"History:\n{history}\n{self.feedback}\n"
         )
         result = self.planner.plan(prompt, history_images, images)
         self.stats["vlm_calls"] += 1
@@ -244,6 +244,7 @@ class BigSmallRoboDojoPolicy:
         )
         self.stats["inferences"].append(info)
         plan = result.decision
+        thumbnails = [history_view(image) for image in images]
         if plan is None:
             self.stats["parse_errors" if result.error == "schema" else "inference_errors"] += 1
             self.feedback = "Retry with a single valid JSON primitive and its required fields."
@@ -252,7 +253,7 @@ class BigSmallRoboDojoPolicy:
         local_repair = self._assess(plan)
         if local_repair:
             self.feedback = "A local repair was requested. Inspect the failure and ledger."
-            self.bridge.remember(self.feedback, images, accepted=False)
+            self.bridge.remember(self.feedback, thumbnails, accepted=False)
             return
         try:
             path = trajectory(plan, state, self.home)
@@ -265,11 +266,11 @@ class BigSmallRoboDojoPolicy:
             self.stats["middleware_holds"] += 1
             self.feedback = "A protected or exhausted action was requested. Re-plan."
             self.bridge.remember(
-                f"{plan.model_dump_json()} rejected. {self.feedback}", images, accepted=False
+                f"{plan.model_dump_json()} rejected. {self.feedback}", thumbnails, accepted=False
             )
             return
         self.feedback = ""
-        self.bridge.remember(f"Issued {plan.model_dump_json(exclude_none=True)}", images)
+        self.bridge.remember(f"Issued {plan.model_dump_json(exclude_none=True)}", thumbnails)
         self.active = Active(plan, path, self.views["cam_head"].copy())
         self.done = kind == "DONE"
 

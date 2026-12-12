@@ -91,7 +91,7 @@ class MiddlewareBridge:
         )
         self._ledger = CompletedActionLedger() if enable_recovery else None
         self._engine = (
-            ContextEngine(keep_recent_turns=2, max_summary_chars=500)
+            ContextEngine(keep_recent_turns=2, max_summary_chars=160)
             if enable_context_compression
             else None
         )
@@ -370,7 +370,16 @@ class MiddlewareBridge:
             history = "\n".join(t.text for t in self._raw_history)
             images = [image for t in self._raw_history for image in t.images]
         else:
-            history = json.dumps(self._engine.render_prompt_history(), ensure_ascii=False)
+            compact = self._engine.render_prompt_history()
+            history = "\n".join(
+                [
+                    compact["summary"],
+                    *(
+                        ("OK " if turn["ok"] else "NO ") + turn["fb"]
+                        for turn in compact["recent_turns"]
+                    ),
+                ]
+            )
             images = list(self._keyframes)
         if self._ledger is not None:
             completed = list(self._ledger.summary()["committed_steps"])

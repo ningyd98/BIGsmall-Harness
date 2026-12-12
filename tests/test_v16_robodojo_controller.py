@@ -87,11 +87,13 @@ def test_three_camera_wire_usage_and_partial_final_block(
         assert "move the visible red piece" in content[0]["text"]
         urls = [p["image_url"]["url"] for p in content[1:]]
         assert len(urls) == (3 if not requests else 3 + previous_views)
+        for url in urls[:-3]:
+            assert Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).size == (160, 120)
         for i, url in enumerate(urls[-3:]):
             assert url.startswith("data:image/jpeg;base64,")
             im = Image.open(io.BytesIO(base64.b64decode(url.split(",")[1])))
-            assert im.size == (512, 384)
-            assert np.asarray(im)[300, 380].argmax() == i
+            assert im.size == ((384, 288) if i == 0 else (224, 168))
+            assert np.asarray(im)[im.height // 3, im.width // 3].argmax() == i
         requests.append(len(urls))
         text = '```json\n{"primitive":"ADJUST_EE_DELTA","arm":"left","dx":0.05,' + (
             '"dy":0,"dz":0,"dyaw_deg":5,"gripper":1}\n```'
