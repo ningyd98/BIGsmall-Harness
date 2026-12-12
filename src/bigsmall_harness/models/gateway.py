@@ -420,6 +420,7 @@ class ModelGateway:
         camera_content: dict[str, Any] | None = None,
         response_format: dict[str, Any] | None = None,
         max_output_tokens: int | None = None,
+        chat_template_kwargs: dict[str, Any] | None = None,
         update_tier: bool = False,
     ) -> ModelResponse:
         """仅使用边端模型，并按需记录本次请求的路由层级。"""
@@ -432,6 +433,7 @@ class ModelGateway:
                     camera_content=camera_content,
                     response_format=response_format,
                     max_output_tokens=max_output_tokens,
+                    chat_template_kwargs=chat_template_kwargs,
                 )
             except (ModelUnavailableError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 last_error = exc
@@ -478,6 +480,7 @@ class ModelGateway:
         camera_content: dict[str, Any] | None,
         response_format: dict[str, Any] | None = None,
         max_output_tokens: int | None = None,
+        chat_template_kwargs: dict[str, Any] | None = None,
     ) -> ModelResponse:
         with self._lock:
             runtime_key = self._runtime_api_keys.get(profile)
@@ -502,6 +505,8 @@ class ModelGateway:
             if max_output_tokens < 1:
                 raise ValueError("max_output_tokens must be positive")
             payload["max_tokens"] = max_output_tokens
+        if chat_template_kwargs is not None and profile.provider != "ollama":
+            payload["chat_template_kwargs"] = dict(chat_template_kwargs)
         start = self._monotonic()
         budget_s = profile.max_latency_ms / 1000.0
         try:

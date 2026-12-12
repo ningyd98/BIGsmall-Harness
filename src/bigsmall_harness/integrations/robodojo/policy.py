@@ -16,13 +16,13 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from .middleware_bridge import MiddlewareBridge, visual_changed
-from .omlx_planner import CAMERAS, MODEL, OMLXPlanner, Plan, encode_views
+from .omlx_planner import CAMERAS, OMLXPlanner, Plan, encode_views
 from .primitives import Trajectory, interpolate, trajectory, unit_quat
 
 
 class Config(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
-    model: Literal["Qwen3-VL-8B-Instruct-4bit"]
+    model: Literal["Qwen3.5-9B-MLX-4bit"]
     enable_gate: bool
     enable_recovery: bool
     enable_safety_shield: bool
@@ -77,7 +77,7 @@ class BigSmallRoboDojoPolicy:
     ) -> None:
         self.config = Config.model_validate(yaml.safe_load(Path(agent_config).read_text()))
         self.directory = Path(os.environ.get("BIGSMALL_TELEMETRY_DIR") or telemetry_dir)
-        self.planner = planner or OMLXPlanner()
+        self.planner = planner or OMLXPlanner(model=self.config.model)
         self.running = False
 
     def reset(self) -> None:
@@ -98,7 +98,9 @@ class BigSmallRoboDojoPolicy:
         self.episode = uuid.uuid4().hex
         self.stats: dict[str, Any] = {
             "episode_id": self.episode,
-            "model": MODEL,
+            "model": self.config.model,
+            "enable_thinking": False,
+            "transport_errors": 0,
             **self.switches,
             "status": "running",
             "started_unix_s": time.time(),
@@ -224,6 +226,7 @@ class BigSmallRoboDojoPolicy:
         result = self.planner.plan(prompt, history_images, images)
         self.stats["vlm_calls"] += 1
         self.stats["vlm_responses"] += result.error != "transport"
+        self.stats["transport_errors"] += result.error == "transport"
         self.stats["images_attempted_count"] += 3 + len(history_images)
         self.stats["images_sent_count"] += result.images
         self.stats["prompt_tokens"] += result.prompt_tokens or 0

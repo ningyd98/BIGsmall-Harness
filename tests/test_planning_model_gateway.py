@@ -368,3 +368,36 @@ def test_probe_errors_leave_cloud_routing_unchanged(failure: str) -> None:
     assert health["profiles"][0]["probe_latency_ms"] >= 0
     assert health["profiles"][0]["last_latency_ms"] is None
     assert "private upstream detail" not in health["profiles"][0]["error"]
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
+@pytest.mark.parametrize("options", [None, {"enable_thinking": False}])
+def test_edge_template_options_are_opt_in(provider, options):
+    model = "Qwen3.5-9B-MLX-4bit"
+    schema = {"type": "json_schema", "json_schema": {"name": "action", "strict": True}}
+
+    def reply(request):
+        body = json.loads(request.content)
+        assert body["model"] == model
+        if provider == "openai_compatible":
+            assert body["response_format"] == schema
+            if options is not None:
+                assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            else:
+                assert "chat_template_kwargs" not in body
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+        assert "chat_template_kwargs" not in body
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    profile = ModelProfile(
+        tier="edge", provider=provider, base_url="http://127.0.0.1:18234/v1", model=model
+    )
+    gateway = ModelGateway([profile], transport=httpx.MockTransport(reply))
+    assert (
+        gateway.complete_edge(
+            [{"role": "user", "content": "test"}],
+            chat_template_kwargs=options,
+            response_format=schema,
+        ).text
+        == "{}"
+    )

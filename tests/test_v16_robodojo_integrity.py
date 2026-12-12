@@ -33,7 +33,7 @@ def test_configs_select_only_real_ablation_flags() -> None:
         assert full.pop(flag) is True
         assert raw.pop(flag) is False
     assert raw == full
-    assert full["model"] == "Qwen3-VL-8B-Instruct-4bit"
+    assert full["model"] == "Qwen3.5-9B-MLX-4bit"
 
 
 def test_shield_clips_normalizes_and_holds_invalid_at_frame_granularity() -> None:
@@ -172,6 +172,7 @@ def test_history_compression_and_window_keep_actual_images() -> None:
 
 def test_all_online_adapters_are_registered_and_avoid_task_specific_dispatch() -> None:
     task_names = {
+        "insert_tubes",
         "stack_bowls",
         "pack_objects_into_box",
         "cover_blocks",

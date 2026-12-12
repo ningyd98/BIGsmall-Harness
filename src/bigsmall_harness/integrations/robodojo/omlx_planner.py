@@ -17,7 +17,7 @@ from bigsmall_harness.models.gateway import ModelGateway, ModelProfile, ModelUna
 
 from .camera_geometry import annotate_camera
 
-MODEL = "Qwen3-VL-8B-Instruct-4bit"
+MODEL = "Qwen3.5-9B-MLX-4bit"
 CAMERAS = ("cam_head", "cam_left_wrist", "cam_right_wrist")
 Coord = Annotated[float, Field(ge=0, le=1000)]
 Yaw = Annotated[float, Field(ge=-180, le=180)]
@@ -127,12 +127,17 @@ def parse_decision(text: str) -> Plan:
 
 
 class OMLXPlanner:
-    def __init__(self, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        model: str = MODEL,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         profile = ModelProfile(
             tier="edge",
             provider="openai_compatible",
             base_url="http://127.0.0.1:18234/v1",
-            model=MODEL,
+            model=model,
             api_key_env="OMLX_API_KEY",
             supports_vision=True,
             timeout_s=60,
@@ -155,6 +160,7 @@ class OMLXPlanner:
             response = self.gateway.complete_edge(
                 messages,
                 max_output_tokens=220,
+                chat_template_kwargs={"enable_thinking": False},
                 response_format={
                     "type": "json_schema",
                     "json_schema": {

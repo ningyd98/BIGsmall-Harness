@@ -12,7 +12,6 @@ from pydantic import ValidationError
 
 from bigsmall_harness.integrations.robodojo.omlx_planner import (
     CAMERAS,
-    MODEL,
     OMLXPlanner,
     parse_decision,
 )
@@ -48,7 +47,7 @@ def observation():
 
 def test_configs_differ_by_the_four_booleans_only():
     full, raw = (yaml.safe_load(p.read_text()) for p in (FULL, RAW))
-    assert full.pop("model") == raw.pop("model") == MODEL
+    assert full.pop("model") == raw.pop("model") == "Qwen3.5-9B-MLX-4bit"
     assert (
         full.keys()
         == raw.keys()
@@ -77,8 +76,12 @@ def test_three_camera_wire_usage_and_partial_final_block(
     def reply(request):
         assert str(request.url) == "http://127.0.0.1:18234/v1/chat/completions"
         data = json.loads(request.content)
-        assert data["model"] == MODEL
-        assert 0 < data["max_tokens"] <= 256
+        assert data["model"] == "Qwen3.5-9B-MLX-4bit"
+        assert data["chat_template_kwargs"] == {"enable_thinking": False}
+        assert data["chat_template_kwargs"]["enable_thinking"] is False
+        assert data["max_tokens"] == 220
+        assert data["response_format"]["type"] == "json_schema"
+        assert data["response_format"]["json_schema"]["strict"] is True
         content = data["messages"][-1]["content"]
         assert content[0]["type"] == "text"
         assert "move the visible red piece" in content[0]["text"]
