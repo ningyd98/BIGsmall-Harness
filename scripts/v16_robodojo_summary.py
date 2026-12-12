@@ -384,6 +384,8 @@ def freeze(root):
 
 def validate_matrix(root, protocol):
     frozen = load(root / "cohort.json")
+    candidate = load(root / protocol.STAGES["smoke"] / "cohort.json")
+    protocol.verify_smoke_cohort(candidate, frozen)
     if (
         frozen["model"] != protocol.MODEL
         or frozen["enable_thinking"] is not False
@@ -398,7 +400,8 @@ def validate_matrix(root, protocol):
         for task, seed, method in cells:
             relative = Path(task) / f"seed-{seed}" / method / "record.json"
             record = load(directory / relative)
-            trace = protocol.verify_record(record, (task, seed, method), frozen)
+            cohort = candidate if stage == "smoke" else frozen
+            trace = protocol.verify_record(record, (task, seed, method), cohort)
             if stage == "smoke":
                 protocol.smoke_gate(record, trace)
             if stage == "tier2" and method == "full" and seed in (0, 1):

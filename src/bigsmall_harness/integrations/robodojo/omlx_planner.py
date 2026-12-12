@@ -20,7 +20,7 @@ from .camera_geometry import annotate_camera
 
 MODEL = "Qwen3.5-9B-MLX-4bit"
 CAMERAS = ("cam_head", "cam_left_wrist", "cam_right_wrist")
-Coord = Annotated[float, Field(ge=0, le=1000)]
+Coord = Annotated[int, Field(ge=0, le=1000)]
 Yaw = Annotated[float, Field(ge=-180, le=180)]
 Delta = Annotated[float, Field(ge=-0.15, le=0.15)]
 Height = Annotated[float, Field(ge=0.0, le=0.28)]
@@ -81,36 +81,41 @@ class Hold(Decision):
 
 Plan = Pick | Place | Slide | Adjust | Home | Hold
 _DECODER: TypeAdapter[Plan] = TypeAdapter(Annotated[Plan, Field(discriminator="primitive")])
-_SYSTEM = """Control two grippers. Last images: head, left wrist, right wrist. Earlier = history.
-One compact JSON object only. Use head grid u right, v down, 0..1000. Aim at a graspable edge.
+_SYSTEM = (
+    """Control two grippers. Last images: head, left wrist, right wrist. Earlier = history.
+One compact JSON object only. Head grid: u right, v down. Aim at a graspable edge.
+u_norm/v_norm are INTEGERS 0..1000 (NEVER 0..1 decimals). Same for start_u/start_v/end_u/end_v.
 arm left/right; heights metres above table; yaw_deg; gripper 0 closed, 1 open.
+Use APPROACH_AND_GRASP first, then MOVE_AND_PLACE only while holding the object.
 APPROACH_AND_GRASP: arm,u_norm,v_norm,z_offset_m,yaw_deg (closes and lifts)
 MOVE_AND_PLACE: arm,u_norm,v_norm,z_release_m,yaw_deg (opens)
 PUSH_OR_SLIDE: arm,start_u,start_v,end_u,end_v,z_m
 ADJUST_EE_DELTA: arm,dx,dy,dz,dyaw_deg,gripper (metres, max .15)
 RESET_ARM_HOME: arm. WAIT or DONE: no parameters.
 Include primitive and prior_outcome: uncertain, failed if missed, verified only on visible effect.
-If held after lift, place with that arm. DONE only on visible completion. No prose."""
+If held after lift, place with that arm. DONE only on visible completion. No prose. Example:
+"""
+    '{"primitive":"APPROACH_AND_GRASP","arm":"left","u_norm":420,"v_norm":560,'
+    '"z_offset_m":0.04,"yaw_deg":0,"prior_outcome":"uncertain"}'
+)
 
 
-def _jpeg(image: Image.Image, width: int) -> str:
+def _jpeg(image: Image.Image) -> str:
     buffer = io.BytesIO()
-    image.resize((width, width * 3 // 4), Image.Resampling.LANCZOS).save(
-        buffer, format="JPEG", quality=80
-    )
+    image.save(buffer, format="JPEG", quality=80)
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def encode_views(rgb: dict[str, np.ndarray]) -> list[str]:
     return [
-        _jpeg(annotate_camera(rgb[camera], camera), width)
+        _jpeg(annotate_camera(rgb[camera], camera, width=width))
         for camera, width in zip(CAMERAS, (384, 224, 224), strict=True)
     ]
 
 
 def history_view(url: str) -> str:
     with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as image:
-        return _jpeg(image, 160)
+        return _jpeg(image.resize((160, 120), Image.Resampling.LANCZOS))
 
 
 @dataclass(frozen=True)

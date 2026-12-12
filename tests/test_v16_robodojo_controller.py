@@ -11,8 +11,11 @@ from PIL import Image
 from pydantic import ValidationError
 
 from bigsmall_harness.integrations.robodojo.omlx_planner import (
+    _DECODER,
+    _SYSTEM,
     CAMERAS,
     OMLXPlanner,
+    encode_views,
     parse_decision,
 )
 from bigsmall_harness.integrations.robodojo.policy import BigSmallRoboDojoPolicy
@@ -153,6 +156,52 @@ def test_reject_malformed_plans(response):
 
 
 @pytest.mark.parametrize(
+    "model,fields,extra",
+    [
+        ("Pick", ("u_norm", "v_norm"), {"z_offset_m": 0.04, "yaw_deg": 0}),
+        ("Place", ("u_norm", "v_norm"), {"z_release_m": 0.04, "yaw_deg": 0}),
+        ("Slide", ("start_u", "start_v", "end_u", "end_v"), {"z_m": 0.04}),
+    ],
+)
+def test_all_head_coordinates_are_strict_bounded_integers(model, fields, extra):
+    schema = _DECODER.json_schema()["$defs"][model]
+    properties = schema["properties"]
+    valid = {"primitive": properties["primitive"]["const"], **extra}
+    valid.update({key: (i % 2) * 1000 for i, key in enumerate(fields)})
+    plan = parse_decision(json.dumps(valid))
+    for key in fields:
+        assert key in schema["required"]
+        field = properties[key]
+        assert (field["type"], field["minimum"], field["maximum"]) == ("integer", 0, 1000)
+        assert type(getattr(plan, key)) is int
+        for invalid in (0.45, 420.0, "420", True, -1, 1001):
+            with pytest.raises(ValidationError):
+                parse_decision(json.dumps({**valid, key: invalid}))
+
+
+def test_prompt_has_one_valid_integer_example():
+    assert "u_norm/v_norm are INTEGERS 0..1000 (NEVER 0..1 decimals)" in _SYSTEM
+    (example,) = [line for line in _SYSTEM.splitlines() if line.startswith("{")]
+    plan = parse_decision(example)
+    assert (plan.u_norm, plan.v_norm) == (420, 560)
+
+
+def test_head_jpeg_grid_uses_the_whole_normalized_frame():
+    black = np.zeros((480, 640, 3), dtype=np.uint8)
+    url = encode_views(dict.fromkeys(CAMERAS, black))[0]
+    head = Image.open(io.BytesIO(base64.b64decode(url.split(",")[1])))
+    assert head.size == (384, 288)
+    luminance = np.asarray(head.convert("L"))
+    for u in (250, 500, 750):
+        x = round((head.width - 1) * u / 1000)
+        assert (luminance[:18, x - 14 : x + 14] > 140).sum() > 30
+        for v in (250, 500, 750):
+            y = round((head.height - 1) * v / 1000)
+            assert (luminance[y - 9 : y + 9, :30] > 140).sum() > 30
+            assert luminance[y, x] > 140
+
+
+@pytest.mark.parametrize(
     "kind,fields",
     [
         ("APPROACH_AND_GRASP", {"u_norm": 240, "v_norm": 600, "z_offset_m": 0.03, "yaw_deg": 35}),
@@ -241,4 +290,67 @@ def test_completed_grasp_resubmission_through_controller(
     assert policy.stats["verified_subgoals"] == int(config == FULL)
     assert policy.stats["completed_resubmissions"] == 1
     assert policy.stats["duplicate_dispatches"] == (config == RAW)
+    policy.finish()
+
+
+def test_failed_empty_place_dispatches_next_grasp_and_protects_verified_pick(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMLX_API_KEY", "fixture-only")
+    monkeypatch.delenv("BIGSMALL_TELEMETRY_DIR", raising=False)
+    place = {
+        "primitive": "MOVE_AND_PLACE",
+        "arm": "left",
+        "u_norm": 420,
+        "v_norm": 560,
+        "z_release_m": 0.08,
+        "yaw_deg": 0,
+    }
+    pick = {
+        "primitive": "APPROACH_AND_GRASP",
+        "arm": "left",
+        "u_norm": 360,
+        "v_norm": 510,
+        "z_offset_m": 0.03,
+        "yaw_deg": 0,
+    }
+    decisions = iter(
+        [place, {**pick, "prior_outcome": "failed"}, {**pick, "prior_outcome": "verified"}]
+    )
+    prompts = []
+
+    def reply(request):
+        prompts.append(json.loads(request.content)["messages"][-1]["content"][0]["text"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(next(decisions))}}]}
+        )
+
+    policy = BigSmallRoboDojoPolicy(
+        FULL, tmp_path, planner=OMLXPlanner(transport=httpx.MockTransport(reply))
+    )
+    policy.reset()
+    obs = observation()
+    policy.update_obs(obs)
+    for i in range(8):
+        commands = policy.get_action()
+        expected = "MOVE_AND_PLACE" if i < 4 else "APPROACH_AND_GRASP"
+        assert policy.stats["blocks"][-1]["kind"] == expected
+        if i < 4:
+            assert all(frame["left_ee_joint_state"][0] == 1 for frame in commands)
+        if i == 4:
+            assert policy.stats["vlm_calls"] == policy.stats["manipulation_dispatches"] == 2
+            assert policy.stats["g4_recoveries"] == 1
+            assert policy.stats["middleware_holds"] == 0
+        if i == 6:
+            assert commands[-1]["left_ee_joint_state"][0] == 0
+        obs["vision"]["cam_head"]["color"][100:240, 100:240] = 25 * (i + 1)
+        for frame in commands:
+            obs["state"] = frame
+            policy.update_obs(obs)
+
+    policy.get_action()
+    assert "Repair only the failed step MOVE_AND_PLACE" in prompts[2]
+    assert policy.stats["blocks"][-1]["kind"] == "REPLAN_HOLD"
+    assert policy.stats["verified_subgoals"] == policy.stats["g4_duplicate_blocks"] == 1
+    assert policy.stats["manipulation_dispatches"] == 2
+    assert policy.stats["duplicate_dispatches"] == 0
+    assert policy.stats["middleware_holds"] == 1
     policy.finish()

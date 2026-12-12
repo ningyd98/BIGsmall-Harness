@@ -16,7 +16,7 @@ from bigsmall_harness.core.recovery import (
     EffectDependencyPlanner,
 )
 from bigsmall_harness.core.safety import SafetyLimits, WorkspaceBounds
-from bigsmall_harness.middleware.base import ActionContext
+from bigsmall_harness.middleware.base import ActionContext, MiddlewareDecision
 from bigsmall_harness.middleware.consistency_gate import ConsistencyGateMiddleware
 from bigsmall_harness.middleware.safety_shield import (
     Capsule,
@@ -29,6 +29,9 @@ from bigsmall_harness.schemas import ActionPayload, ObservationPayload
 _LOWER = np.array([-0.55, -0.45, 0.745])
 _UPPER = np.array([0.55, 0.45, 1.25])
 _STEP_M = 0.025
+_TIP_RADIUS_M = 0.005
+_MIN_GAP_M = 0.05
+_MIN_CENTER_M = _MIN_GAP_M + 2 * _TIP_RADIUS_M
 _POSITIONS = (slice(0, 3), slice(8, 11))
 _EFFECT_ACTIONS = {"APPROACH_AND_GRASP", "MOVE_AND_PLACE", "PUSH_OR_SLIDE"}
 _HISTORY_TOKEN_BUDGET = 16000  # Leaves room for current images, instruction and completion.
@@ -49,7 +52,43 @@ def _xyz(position: np.ndarray) -> tuple[float, float, float]:
 def _capsule(position: np.ndarray) -> tuple[Capsule, ...]:
     # The observed link6 tip is a sphere (a degenerate capsule); no other links are observed.
     point = _xyz(position)
-    return (Capsule(point, point, radius_m=0.005),)
+    return (Capsule(point, point, radius_m=_TIP_RADIUS_M),)
+
+
+def _outside(state: np.ndarray) -> bool:
+    return any(np.any((state[pos] < _LOWER) | (state[pos] > _UPPER)) for pos in _POSITIONS)
+
+
+def _reentry_step(prev: np.ndarray) -> np.ndarray:
+    """Move only towards an in-box hold, with a shared fraction for both tips."""
+    current = np.stack([prev[pos] for pos in _POSITIONS])
+    goal = np.clip(current, _LOWER, _UPPER)
+    axis = goal[1] - goal[0]
+    length = math.hypot(*axis)
+    if length < _MIN_CENTER_M:
+        observed = current[1] - current[0]
+        distance = math.hypot(*observed)
+        # Projection can remove an entire separation axis. If rotating onto
+        # the projected line would cut through the clearance sphere, retain
+        # the observed line. Coincident tips have no preferred direction.
+        direction = axis / length if length else np.array([1.0, 0.0, 0.0])
+        if distance and (not length or observed @ direction < min(distance, _MIN_CENTER_M)):
+            direction = observed / distance
+        # Round outward, then translate the symmetric pair together at a wall.
+        half = direction * (_MIN_CENTER_M / 2 + math.ulp(float(_UPPER.max())))
+        center = np.clip(goal.mean(axis=0), _LOWER + abs(half), _UPPER - abs(half))
+        goal = np.clip([center - half, center + half], _LOWER, _UPPER)
+
+    delta = goal - current
+    longest = max(math.hypot(*d) for d in delta)
+    if longest > _STEP_M:
+        # Leave room for rounding when adding the displacement to an absolute pose.
+        step = max(0.0, _STEP_M - 2 * math.ulp(float(abs(current).max())))
+        goal = current + delta * (step / longest)
+    hold = prev.copy()
+    for pos, target in zip(_POSITIONS, goal, strict=True):
+        hold[pos] = target
+    return hold
 
 
 @dataclass
@@ -99,11 +138,11 @@ class MiddlewareBridge:
         self._keyframes: deque[str] = deque(maxlen=2)
         self._turn = 0
         self._steps = 0
+        self._returning = False
         self._stalled = [0, 0]
         self._frozen = 0
         self._retreat_offsets: list[int] = []
         self._repair = ""
-        self._repair_kind: str | None = None
         self._verified: set[str] = set()
         self._carry_source: dict[str | None, str] = {}
         self._relocalize = ""
@@ -162,11 +201,14 @@ class MiddlewareBridge:
                 raise ValueError("invalid observed quaternion")
             q /= norm
             prev[off + 7] = np.clip(prev[off + 7], 0.0, 1.0)
+        if not _outside(prev) and math.dist(prev[:3], prev[8:11]) >= _MIN_CENTER_M:
+            self._returning = False
         for frame in out:
-            if not np.all(np.isfinite(frame)) or any(
+            clipped = 0
+            blocked = not np.all(np.isfinite(frame)) or any(
                 math.hypot(*frame[off + 3 : off + 7]) < 1e-6 for off in (0, 8)
-            ):
-                self.metrics["safety_blocks"] += 1
+            )
+            if blocked:
                 frame[:] = prev
             for off in (0, 8):
                 pos = slice(off, off + 3)
@@ -176,34 +218,62 @@ class MiddlewareBridge:
                 if distance > _STEP_M:
                     target = prev[pos] + delta * (_STEP_M / distance)
                 if np.any(np.abs(target - frame[pos]) > 1e-8):
-                    self.metrics["safety_clips"] += 1
+                    clipped += 1
                 frame[pos] = target
                 quat = frame[off + 3 : off + 7]
                 quat /= math.hypot(*quat)
                 frame[off + 7] = np.clip(frame[off + 7], 0.0, 1.0)
-            safe, gap = preflight_dual_arm(
-                left_current=_capsule(prev[:3]),
-                right_current=_capsule(prev[8:11]),
-                left_target=_capsule(frame[:3]),
-                right_target=_capsule(frame[8:11]),
-            )
-            action = ActionPayload(
-                action_id="ee-shield",
-                kind="action_chunk",
-                chunk=tuple({"target_pose": _xyz(frame[pos])} for pos in _POSITIONS),
-            )
-            ctx = self._ctx(action)
-            ctx.metadata["dual_arm_preflight"] = {
-                "safe": safe and gap >= 0.05,
-                "min_distance_m": gap,
-            }
-            if self._shield.before_action(ctx).outcome != "ALLOW":
-                self.metrics["safety_blocks"] += 1
-                if any(np.any((prev[pos] < _LOWER) | (prev[pos] > _UPPER)) for pos in _POSITIONS):
-                    raise ValueError("no admissible hold from out-of-workspace observed pose")
+            decision = self._check_frame(prev, frame)
+            if self._returning or decision.outcome != "ALLOW":
+                blocked = True
                 frame[:] = prev
+                if self._returning or _outside(prev):
+                    frame[:] = self._return_step(prev)
+                    clipped = sum(not np.array_equal(prev[pos], frame[pos]) for pos in _POSITIONS)
+            self.metrics["safety_blocks"] += int(blocked)
+            self.metrics["safety_clips"] += clipped
             prev = frame.copy()
         return out
+
+    def _return_step(self, prev: np.ndarray) -> np.ndarray:
+        hold = _reentry_step(prev)
+        check = self._check_frame(prev, hold)
+        before = math.dist(prev[:3], prev[8:11])
+        after = math.dist(hold[:3], hold[8:11])
+        if check.outcome != "ALLOW":
+            # A bounded step may still be outside. Preflight also samples
+            # the starting tips, which can already be too close. Permit only
+            # recovery of these inherited violations, never a new violation.
+            if check.reasons == ("WORKSPACE_BOUND_EXCEEDED",):
+                if not _outside(prev) or after < min(before, _MIN_CENTER_M):
+                    return prev
+            elif check.reasons == ("BIMANUAL_CAPSULE_SEPARATION_VIOLATION",):
+                if before >= _MIN_CENTER_M or after <= before:
+                    return prev
+            else:
+                return prev
+        self._returning = _outside(hold) or after < _MIN_CENTER_M
+        return hold
+
+    def _check_frame(self, prev: np.ndarray, frame: np.ndarray) -> MiddlewareDecision:
+        assert self._shield is not None
+        safe, gap = preflight_dual_arm(
+            left_current=_capsule(prev[:3]),
+            right_current=_capsule(prev[8:11]),
+            left_target=_capsule(frame[:3]),
+            right_target=_capsule(frame[8:11]),
+        )
+        action = ActionPayload(
+            action_id="ee-shield",
+            kind="action_chunk",
+            chunk=tuple({"target_pose": _xyz(frame[pos])} for pos in _POSITIONS),
+        )
+        ctx = self._ctx(action)
+        ctx.metadata["dual_arm_preflight"] = {
+            "safe": safe and gap >= _MIN_GAP_M,
+            "min_distance_m": gap,
+        }
+        return self._shield.before_action(ctx)
 
     def observe_block(
         self,
@@ -297,7 +367,7 @@ class MiddlewareBridge:
             if not self._ledger.audit_dispatch(step, {step: True}):
                 self.metrics["g4_duplicate_blocks"] += 1
                 return False
-            if step in self._exhausted or self._repair_kind not in (None, kind):
+            if step in self._exhausted:
                 return False
         self.metrics["manipulation_dispatches"] += 1
         self.metrics["duplicate_dispatches"] += int(duplicate)
@@ -330,7 +400,6 @@ class MiddlewareBridge:
             self._ledger.record_committed(node, self._steps / 25, self._last_evidence)
             self.metrics["verified_subgoals"] = len(self._ledger.summary()["committed_steps"])
             self._repair = ""
-            self._repair_kind = None
             return
         retries = self._retries.get(step, 0)
         plan = EffectDependencyPlanner(self._nodes.values(), _EFFECT_ACTIONS).plan(
@@ -341,13 +410,11 @@ class MiddlewareBridge:
             recovery_deadline_sim_s=math.inf,
         )
         if plan.mode == "LOCAL_BOUNDED":
-            self._repair_kind = kind
             self._repair = f"Repair only the failed step {step}. Keep verified effects intact."
             self.metrics["g4_recoveries"] += 1
             self._retries[step] = retries + 1
         else:
             self._exhausted.add(step)
-            self._repair_kind = None
             self._repair = f"Retry budget exhausted for {step}. Reassess the scene before acting."
 
     def remember(self, text: str, images: list[str], *, accepted: bool = True) -> None:

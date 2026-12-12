@@ -197,21 +197,19 @@ class BigSmallRoboDojoPolicy:
             self.feedback = "The action was interrupted for localization. Check current views."
         return closed
 
-    def _assess(self, plan: Plan) -> bool:
+    def _assess(self, plan: Plan) -> None:
         """Verify the preceding effect before dispatching the proposed next plan."""
         prior = self.active
         if prior is None:
-            return False
+            return
         path, kind = prior.path, prior.plan.primitive
         changed = visual_changed(prior.before, self.views["cam_head"])
         success = prior.tracked and plan.prior_outcome == "verified" and changed
-        recoveries = self.bridge.metrics["g4_recoveries"]
         self.bridge.finish_primitive(
             kind, path.arm, path.target_xy, visual_change=changed, success=success
         )
         self.stats["inferences"][-1]["previous_effect_verified"] = success
         self.active = None
-        return self.bridge.metrics["g4_recoveries"] > recoveries
 
     def _plan(self, state: np.ndarray) -> None:
         assert self.home is not None
@@ -250,11 +248,8 @@ class BigSmallRoboDojoPolicy:
             self.feedback = "Retry with a single valid JSON primitive and its required fields."
             return
         info["decision"] = plan.model_dump(exclude_none=True)
-        local_repair = self._assess(plan)
-        if local_repair:
-            self.feedback = "A local repair was requested. Inspect the failure and ledger."
-            self.bridge.remember(self.feedback, thumbnails, accepted=False)
-            return
+        # The current proposal may already repair the previous action.
+        self._assess(plan)
         try:
             path = trajectory(plan, state, self.home)
         except ValueError:

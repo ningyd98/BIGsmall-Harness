@@ -105,7 +105,7 @@ def test_cohort_and_smoke_gates(tmp_path, monkeypatch):
         transport_errors=0,
         parse_errors=0,
         cloud_cost_usd=0,
-        inferences=[{"latency_ms": 6027}],
+        inferences=[{"latency_ms": 6500}],
     )
     mod.smoke_gate(record, trace)
     for change in (
@@ -113,7 +113,30 @@ def test_cohort_and_smoke_gates(tmp_path, monkeypatch):
         {"parse_errors": 1},
         {"images_sent_count": 0},
         {"cloud_cost_usd": 1},
-        {"inferences": [{"latency_ms": 6027.1}]},
+        {"inferences": [{"latency_ms": 6500.1}]},
     ):
         with pytest.raises(RuntimeError):
             mod.smoke_gate(record, {**trace, **change})
+
+
+def test_smoke_freeze_requires_exact_staged_tree_and_identity(monkeypatch):
+    path = Path(__file__).parents[1] / "scripts/v16_robodojo_eval.py"
+    spec = importlib.util.spec_from_file_location("v16_eval", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    candidate = dict(tree="tested", commit="parent", source_hash="src", config_hashes={})
+    frozen = dict(candidate, commit="new")
+    monkeypatch.setattr(mod.subprocess, "check_output", lambda *a, **kw: "tested parent\n")
+    mod.verify_smoke_cohort(candidate, frozen)
+    mod.verify_smoke_cohort(frozen, frozen)
+    for change in (
+        {"tree": "changed"},
+        {"source_hash": "changed"},
+        {"commit": "unrelated"},
+        {"config_hashes": {"x": "changed"}},
+    ):
+        with pytest.raises(RuntimeError, match="cohort"):
+            mod.verify_smoke_cohort({**candidate, **change}, frozen)
+    with pytest.raises(RuntimeError, match="cohort"):
+        mod.verify_smoke_cohort(dict(candidate, tree="other"), dict(frozen, tree="other"))

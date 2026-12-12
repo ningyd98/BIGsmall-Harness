@@ -3,7 +3,7 @@
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 # RoboDojo env_cfg/camera/template.py and CameraManager.get_camera_intrinsics().
 _FOCAL = 640 * 10.0 / 22.212
@@ -33,25 +33,36 @@ def world_xyz_to_pixel(x: float, y: float, z: float) -> tuple[float, float]:
     return float(320 + _FOCAL * x / depth), float(240 - _FOCAL * (_COS * dy + _SIN * dz) / depth)
 
 
-def annotate_camera(rgb: np.ndarray, camera_name: str) -> Image.Image:
+def annotate_camera(rgb: np.ndarray, camera_name: str, *, width: int = 512) -> Image.Image:
     """Render sparse normalized head coordinates or a wrist image-frame reticle."""
     if rgb.shape != (480, 640, 3) or rgb.dtype != np.uint8:
         raise ValueError("expected native 480 x 640 HWC uint8 RGB")
-    image = Image.fromarray(rgb).resize((512, 384), Image.Resampling.LANCZOS)
+    # Draw head labels at delivery resolution. Wrist reticles use the original 512 px template.
+    size = (width, width * 3 // 4)
+    canvas = size if camera_name == "cam_head" else (512, 384)
+    image = Image.fromarray(rgb).resize(canvas, Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
     ink = (245, 235, 90)
+    font = ImageFont.load_default(size=14) if camera_name == "cam_head" else None
 
-    def label(x: int, y: int, value: str) -> None:
-        draw.text((x, y), value, fill=ink, stroke_width=1, stroke_fill="black")
+    def label(x: int, y: int, value: str, anchor: str | None = None) -> None:
+        draw.text(
+            (x, y), value, font=font, anchor=anchor, fill=ink, stroke_width=1, stroke_fill="black"
+        )
 
     if camera_name == "cam_head":
-        for i in range(6):
-            x, y = round(511 * i / 5), round(383 * i / 5)
-            label(min(x + 1, 480), 0, str(i * 200))
+        for i in range(5):
+            x, y = round((image.width - 1) * i / 4), round((image.height - 1) * i / 4)
+            text = str(i * 250)
+            half = math.ceil(draw.textlength(text, font=font) / 2) + 2
+            cx = max(half, min(x, image.width - half))
+            label(cx, 2, text, "mt")
             if i:
-                label(0, min(y, 369), str(i * 200))
-            for j in range(1, 5):
-                py = round(383 * j / 5)
+                label(2, min(y, image.height - 10), text, "lm")
+            if i in (0, 4):
+                continue
+            for j in range(1, 4):
+                py = round((image.height - 1) * j / 4)
                 draw.line((x - 3, py, x + 3, py), fill=ink)
                 draw.line((x, py - 3, x, py + 3), fill=ink)
     elif camera_name in {"cam_left_wrist", "cam_right_wrist"}:
@@ -63,6 +74,7 @@ def annotate_camera(rgb: np.ndarray, camera_name: str) -> Image.Image:
         label(217, 250, "v image back")
         label(153, 185, "< L")
         label(330, 185, "R >")
+        image = image.resize(size, Image.Resampling.LANCZOS)
     else:
         raise ValueError("unknown camera")
     return image

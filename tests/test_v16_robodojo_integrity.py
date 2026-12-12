@@ -71,6 +71,80 @@ def test_swept_capsules_block_convergence() -> None:
     assert np.all(bridge().condition_chunk(state, actions)[:, [0, 8]] == 0)
 
 
+def test_blocked_convergence_projects_millimetre_overshoot_before_holding() -> None:
+    state, _ = observation()
+    state[[0, 8, 2, 10]] = [-0.04, 0.04, 0.742, 0.745]
+    state[[3, 11, 7, 15]] = [2, 3, -0.2, 1.2]
+    actions = state[None, :].copy()
+    actions[0, [0, 8, 2, 7, 15]] = [-0.02, 0.02, 0.745, 1, 0]
+    shield = bridge("enable_safety_shield")
+    hold = shield.condition_chunk(state, actions)[0]
+    np.testing.assert_allclose(
+        hold, [-0.04, 0, 0.745, 1, 0, 0, 0, 0, 0.04, 0, 0.745, 1, 0, 0, 0, 1]
+    )
+    assert shield.metrics["safety_blocks"] == shield.metrics["safety_clips"] == 1
+    np.testing.assert_equal(bridge().condition_chunk(state, actions), actions)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_deep_overshoot_returns_monotonically_then_resumes_shielded_motion(split: bool) -> None:
+    state, _ = observation()
+    state[2] = 0.68
+    actions = np.tile(state, (4, 1))
+    actions[:, [0, 2, 7]] = [-0.19, 0.76, 0]
+    shield = bridge("enable_safety_shield")
+    if split:
+        first = shield.condition_chunk(state, actions[:2])
+        safe = np.vstack([first, shield.condition_chunk(first[-1], actions[2:])])
+    else:
+        safe = shield.condition_chunk(state, actions)
+    # Even a reachable request on the last recovery step must wait until re-entry.
+    np.testing.assert_allclose(safe[:, 2], [0.705, 0.73, 0.745, 0.76])
+    np.testing.assert_allclose(safe[:3, 0], -0.2)
+    np.testing.assert_equal(safe[:3, 7], 1)
+    np.testing.assert_equal(safe[3], actions[3])
+    steps = np.diff(np.vstack([state, safe])[:, :3], axis=0)
+    assert np.all(np.linalg.norm(steps, axis=1) <= 0.025)
+    assert np.all(steps[:, 2] > 0)
+    assert shield.metrics["safety_blocks"] == shield.metrics["safety_clips"] == 3
+
+
+@pytest.mark.parametrize("xs", [(-0.02, 0.02), (0.54, 0.55), (0.55, 0.55)])
+def test_close_projected_tips_separate_inside_box_without_crossing(xs: tuple[float, float]) -> None:
+    state, _ = observation()
+    state[[0, 8]] = xs
+    state[[2, 10]] = 0.742
+    shield = bridge("enable_safety_shield")
+    safe = shield.condition_chunk(state, np.tile(state, (4, 1)))
+    distance = safe[:, 8] - safe[:, 0]
+    assert np.all(np.diff(np.r_[xs[1] - xs[0], distance]) >= 0)
+    # Two 5 mm tip radii plus the original 50 mm surface clearance.
+    assert distance[-1] >= 0.06
+    for offset in (0, 8):
+        xyz = slice(offset, offset + 3)
+        steps = np.diff(np.vstack([state, safe])[:, xyz], axis=0)
+        assert np.all(np.linalg.norm(steps, axis=1) <= 0.025)
+        assert np.all(np.abs(safe[:, offset]) <= 0.55)
+        assert np.all(np.diff(safe[:, offset + 2]) >= 0)
+        assert safe[-1, offset + 2] >= 0.745
+    if xs[0] < 0:
+        np.testing.assert_allclose(safe[0, [0, 8]], [-0.03, 0.03])
+
+
+def test_reentry_preserves_clearance_along_sweep_when_projection_loses_height() -> None:
+    state, _ = observation()
+    state[[0, 8, 2, 10]] = [-0.025, 0.025, 0.705, 0.745]
+    actions = np.tile(state, (5, 1))
+    actions[:, [0, 8]] = 0
+    safe = bridge("enable_safety_shield").condition_chunk(state, actions)
+    stream = np.vstack([state, safe])
+    relative = stream[:, 8:11] - stream[:, :3]
+    swept = np.linspace(relative[:-1], relative[1:], 101)
+    assert np.all(np.linalg.norm(swept, axis=-1) >= 0.06)
+    assert np.all(safe[-1, [2, 10]] >= 0.745)
+    assert np.all(np.diff(stream[:, 2]) >= 0)
+
+
 @pytest.mark.parametrize("unchanged_rgb", [False, True])
 def test_two_consecutive_ik_or_image_stalls_request_lift_and_replan(unchanged_rgb: bool) -> None:
     state, black = observation()
@@ -122,7 +196,8 @@ def test_g4_requires_observed_change_and_success_then_preserves_previous_subgoal
         assert mw.metrics["completed_resubmissions"] == 1
         assert mw.metrics["g4_duplicate_blocks"] == int(enabled)
         assert mw.metrics["duplicate_dispatches"] == int(not enabled)
-        assert mw.allow_primitive("APPROACH_AND_GRASP", "left", (-0.3, 0.2)) is (not enabled)
+        assert mw.allow_primitive("APPROACH_AND_GRASP", "left", (-0.3, 0.2))
+        assert ("Repair only the failed step" in text) is enabled
         assert mw.metrics["g4_recoveries"] == 2 * int(enabled)
 
 

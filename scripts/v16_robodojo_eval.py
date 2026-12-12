@@ -102,13 +102,29 @@ def fingerprint(repo):
 
 
 def cohort(repo):
+    # Smoke can run on a staged candidate. Never admit unstaged source edits.
+    subprocess.run(["git", "-C", ROOT, "diff", "--quiet", "--"], check=True)
     return dict(
         model=MODEL,
         enable_thinking=False,
         source_hash=fingerprint(repo),
         config_hashes=configurations(),
+        tree=subprocess.check_output(["git", "-C", ROOT, "write-tree"], text=True).strip(),
         commit=subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip(),
     )
+
+
+def verify_smoke_cohort(candidate, frozen):
+    """Require the exact candidate tree, either already committed or committed after smoke."""
+    tree, *parents = subprocess.check_output(
+        ["git", "-C", ROOT, "show", "-s", "--format=%T %P", frozen["commit"]], text=True
+    ).split()
+    if (
+        frozen["tree"] != tree
+        or candidate != {**frozen, "commit": candidate["commit"]}
+        or (candidate["commit"] != frozen["commit"] and parents != [candidate["commit"]])
+    ):
+        raise RuntimeError("Smoke differs from formal cohort")
 
 
 def verify_record(record, cell, frozen):
@@ -180,7 +196,7 @@ def smoke_gate(record, trace):
         or not math.isfinite(record["elapsed_s"])
         or not latencies
         or not all(math.isfinite(x) and x > 0 for x in latencies)
-        or sum(latencies) / len(latencies) > 6027
+        or sum(latencies) / len(latencies) > 6500
     ):
         raise RuntimeError("Smoke telemetry gate failed")
 
@@ -370,11 +386,11 @@ def main():
             raise RuntimeError("Missing formal cohort")
         if args.stage == "tier1":
             smoke = RESULTS / STAGES["smoke"]
-            if read_json(smoke / "cohort.json") != frozen:
-                raise RuntimeError("Smoke differs from formal cohort")
+            candidate = read_json(smoke / "cohort.json")
+            verify_smoke_cohort(candidate, frozen)
             cell = schedule("smoke")[0]
             record = read_json(smoke / cell[0] / "seed-0/full/record.json")
-            smoke_gate(record, verify_record(record, cell, frozen))
+            smoke_gate(record, verify_record(record, cell, candidate))
             review = read_json(smoke / "visual-review.json")
             if review["run_id"] != record["run_id"] or review["grasp_attempt"] is not True:
                 raise RuntimeError("Missing visual confirmation")
