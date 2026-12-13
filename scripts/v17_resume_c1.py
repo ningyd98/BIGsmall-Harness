@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -215,6 +216,99 @@ def smoke(ledger, previous):
     print("gate", passed, "seeds", seeds, flush=True)
 
 
+def check_pause():
+    marker = ep.read_json(R / "cloud_stop.json")
+    paused = ep.read_json(R / "preflight/dispatch-paused.json")
+    check = ep.read_json(R / "preflight/paused-edge-check.json")
+    if (
+        set(marker) != {"reason", "after_local_run", "no_formal_cloud", "timestamp"}
+        or marker["reason"] != "operator_pause_edge_507"
+        or marker["no_formal_cloud"] is not True
+        or marker["after_local_run"] != paused["current"]
+        or paused["current"] != check["run_id"]
+        or check["cloud_calls"] != 0
+    ):
+        raise BudgetDenied("only the recorded operator pause is resumable")
+    return marker
+
+
+def check_ready(marker):
+    proof = ep.read_json(R / "preflight/edge-image-ready.json")
+    if (
+        proof.get("model") != "Qwen3.5-9B-MLX-4bit"
+        or proof.get("validated_rgb") is not True
+        or proof.get("cloud_calls") != 0
+        or not marker["timestamp"] < proof["checked_at"] <= time.time()
+        or time.time() - proof["checked_at"] > 600
+    ):
+        raise BudgetDenied("fresh Mac RGB validation required")
+
+
+def resume_first_group(ledger):
+    """Resume only a completed free cell, with the original reservation and no paid retry."""
+    verify_sources()
+    stop = check_pause()
+    check_ready(stop)
+    gate = ep.read_json(R / "smoke/gate.json")
+    schedule = ep.read_json(R / "formal/schedule.json")
+    if (
+        not gate["passed"]
+        or ep.read_json(R / "probe.json")["http_status"] != 200
+        or schedule != [[t, s] for s in range(gate["seeds"]) for t in ep.TASKS]
+        or any(row["phase"] == "formal" for row in ledger.receipts())
+    ):
+        raise BudgetDenied("calendar, payment or gate drift")
+    task, seed = schedule[0]
+    group = R / "formal" / task / f"seed-{seed}"
+    first, *remaining = ep.METHODS
+    local = ep.read_json(group / first / "record.json")
+    hold = ep.read_json(group / "reservation.json")
+    worst = sum(matrix.quota(m) for m in ep.METHODS) * routing.MAX_REQUEST
+    current = routing.export(ledger)
+    meta = ep.read_json(R / "frozen_c1.json")
+    if (
+        local["run_id"] != stop["after_local_run"]
+        or local["method"] != first
+        or (local["task"], local["seed"]) != (task, seed)
+        or local["phase"] != "formal"
+        or local["commit"] != FROZEN
+        or local["source_hash"] != meta["source_hash"]
+        or local["config_hash"] != meta["config_hashes"][first]
+        or local["cloud_calls"]
+        or hold["before"] != current["committed_nusd"]
+        or hold["reserved_nusd"] != max(worst, gate["reserve_nusd"])
+        or hold["methods"] != list(ep.METHODS)
+        or len(list((R / "formal").rglob("start.json"))) != 1
+        or any(ep.digest(Path(p)) != sha for p, sha in local["evidence_sha256"].items())
+    ):
+        raise BudgetDenied("inconsistent prior cell")
+    matrix.validate(local, ledger)
+    boundary(ledger, hold["reserved_nusd"], "formal")
+    history = R / "preflight/paused-group"
+    history.mkdir(parents=True, exist_ok=False)
+    for filename in ("denominator.json", "formal-cells.csv", "paired-deltas.csv"):
+        shutil.copy2(R / "validation" / filename, history / filename)
+    for src in (R / "formal/interruption.json", R / "cloud_stop.json"):
+        os.replace(src, history / src.name)
+    records = [local]
+    for method in remaining:
+        boundary(ledger, matrix.quota(method) * routing.MAX_REQUEST, "formal")
+        record = ep.execute(group / method, task, seed, method, "formal")
+        matrix.validate(record, ledger)
+        records.append(record)
+        if (R / "cloud_stop.json").exists():
+            raise BudgetDenied("provider failure")
+    matched = ep.compare_initial_views(records)
+    if not matched["scene_consistent"]:
+        ep.save(group / "mismatch.json", matched)
+        raise RuntimeError("scene mismatch")
+    ep.save(
+        group / "matched.json",
+        dict(task=task, seed=seed, runs=[r["run_id"] for r in records], **matched),
+    )
+    matrix.tables()
+
+
 def formal(ledger, previous):
     gate = ep.read_json(R / "smoke/gate.json")
     if (
@@ -251,14 +345,21 @@ def run(phase, original):
             verify_sources()
             if phase == "verify":
                 return
-            if not routing.authorized() or (R / "cloud_stop.json").exists():
+            if not routing.authorized() or (
+                phase != "resume-local" and (R / "cloud_stop.json").exists()
+            ):
                 raise BudgetDenied("not authorized")
+            if phase == "resume-local":
+                check_ready(check_pause())
             ledger = ResponsesLedger(R / "cloud_budget.sqlite3")
             enforce_carry(ledger)
             try:
                 if phase == "smoke":
                     smoke(ledger, previous)
                 else:
+                    if phase == "resume-local":
+                        resume_first_group(ledger)
+                        summarize(ledger, previous)
                     formal(ledger, previous)
             except Exception as exc:
                 ep.save(R / phase / "interruption.json", dict(error=type(exc).__name__))
@@ -270,7 +371,7 @@ def run(phase, original):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["verify", "smoke", "formal"])
+    parser.add_argument("phase", choices=["verify", "smoke", "formal", "resume-local"])
     parser.add_argument("original", type=Path)
     args = parser.parse_args()
     try:

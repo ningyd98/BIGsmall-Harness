@@ -218,6 +218,25 @@ def read_record(folder, method, frozen, receipts):
     return record, row
 
 
+def add_videos(videos, records):
+    for rec in records:
+        for name in rec["videos"]:
+            sha = rec["evidence_sha256"][name]
+            require(sha == digest(Path(name)), "video digest")
+            videos.append(
+                dict(
+                    phase=rec["phase"],
+                    task=rec["task"],
+                    seed=rec["seed"],
+                    method=rec["method"],
+                    run_id=rec["run_id"],
+                    video=name,
+                    frames=rec["steps"] + 1,
+                    sha256=sha,
+                )
+            )
+
+
 def run(root):
     out = root / "validation"
     receipts, totals = audit_ledger(root)
@@ -246,22 +265,7 @@ def run(root):
                 )
             )
             cells.extend(row for _, row in pair)
-            for rec in records:
-                for name in rec["videos"]:
-                    sha = rec["evidence_sha256"][name]
-                    require(sha == digest(Path(name)), "video digest")
-                    videos.append(
-                        dict(
-                            phase=phase,
-                            task=rec["task"],
-                            seed=rec["seed"],
-                            method=rec["method"],
-                            run_id=rec["run_id"],
-                            video=name,
-                            frames=rec["steps"] + 1,
-                            sha256=sha,
-                        )
-                    )
+            add_videos(videos, records)
         for task in ("all", *TASKS):
             group = [
                 r for r in cells if r["phase"] == phase and (task == "all" or r["task"] == task)
@@ -275,6 +279,19 @@ def run(root):
             comparisons.append(
                 dict(phase=phase, task=task, pairs=len(group) // 3, **differences(summary))
             )
+    # A paused local-only cell is fully audited but cannot enter a paired contrast.
+    unmatched = []
+    for path in root.glob("*/*/seed-*/*/record.json"):
+        folder = path.parents[1]
+        if (folder / "matched.json").exists():
+            continue
+        rec, row = read_record(folder, path.parent.name, meta, receipts)
+        require(row["cloud_calls"] == 0 and row["method"] == METHODS[0], "unpaired cloud run")
+        unmatched.append(row["run_id"])
+        cells.append(row)
+        add_videos(videos, [rec])
+    for row in cells:
+        row["matched"] = row["run_id"] not in unmatched
     started = Counter(read_json(p)["run_id"] for p in root.glob("*/*/seed-*/*/*/start.json"))
     require(
         started == Counter(x["run_id"] for x in cells),
@@ -292,6 +309,7 @@ def run(root):
     result = dict(
         started=len(started),
         matched=len(views),
+        unpaired_run_ids=unmatched,
         videos=len(videos),
         frames=sum(v["frames"] for v in videos),
         local_steps=sum(x["local_steps"] for x in cells),

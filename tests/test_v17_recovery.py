@@ -132,3 +132,42 @@ def test_stage2_receipt_recalculation_detects_mismatch(driver, tmp_path):
     driver.summarize(db, previous)
     with pytest.raises(ValueError, match="tariff mismatch"):
         stats.audit_ledger(tmp_path)
+
+
+def test_pause_cannot_clear_provider_failure(driver, tmp_path):
+    (tmp_path / "preflight").mkdir()
+    (tmp_path / "preflight/dispatch-paused.json").write_text(json.dumps({"current": "edge"}))
+    (tmp_path / "preflight/paused-edge-check.json").write_text(
+        json.dumps({"run_id": "edge", "cloud_calls": 0})
+    )
+    flag = tmp_path / "cloud_stop.json"
+    flag.write_text(json.dumps({"error": "provider unavailable", "run": "test"}))
+    with pytest.raises(driver.BudgetDenied):
+        driver.check_pause()
+    assert json.loads(flag.read_text())["error"] == "provider unavailable"
+
+
+@pytest.mark.parametrize(
+    "image,age,calls,ready",
+    [(False, 1, 0, False), (True, 601, 0, False), (True, 1, 1, False), (True, 1, 0, True)],
+)
+def test_resume_requires_fresh_unbilled_visual_reply(driver, tmp_path, image, age, calls, ready):
+    import time
+
+    now = time.time()
+    (tmp_path / "preflight").mkdir()
+    marker = {
+        "reason": "operator_pause_edge_507",
+        "after_local_run": "edge",
+        "timestamp": now - 900,
+        "no_formal_cloud": True,
+    }
+    proof = dict(
+        model="Qwen3.5-9B-MLX-4bit", validated_rgb=image, cloud_calls=calls, checked_at=now - age
+    )
+    (tmp_path / "preflight/edge-image-ready.json").write_text(json.dumps(proof))
+    if ready:
+        driver.check_ready(marker)
+    else:
+        with pytest.raises(driver.BudgetDenied):
+            driver.check_ready(marker)
