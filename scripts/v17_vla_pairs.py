@@ -1,5 +1,6 @@
 """Public RoboDojo X5 layouts, seed-matched X-VLA trials. No cloud credentials."""
 
+import argparse
 import os
 
 from v17_episode import (
@@ -21,7 +22,7 @@ BASE = RESULTS / "c2_vla"
 VARIANTS = ("Raw_VLA", "Hybrid_VLA_BIGsmall")
 
 
-def preflight():
+def preflight(seed):
     selection = read_json(BASE / "preflight_audit.json")["selection"]
     if not selection["admissible"] or selection["vla_peak_mib"] > 6000:
         raise RuntimeError("coexistence gate has not passed")
@@ -42,6 +43,14 @@ def preflight():
         seeds=[0],
     )
     path = BASE / "cohort.json"
+    if seed == 1:
+        # Keep the original selection and first three pairs immutable.
+        if read_json(path) != cohort or not all(
+            (BASE / "paired" / t / "seed-0/matched.json").is_file() for t in cohort["tasks"]
+        ):
+            raise RuntimeError("seed 0 must be complete with the same inference policy")
+        path = BASE / "cohort-seed1.json"
+        cohort["seeds"] = [seed]
     if path.exists() and read_json(path) != cohort:
         raise RuntimeError("mixed cohort")
     save(path, cohort)
@@ -84,12 +93,12 @@ def export_cells():
     csv_out(BASE / "paired-vla-results.csv", rows, ["task", "method", "seed", "score", "success"])
 
 
-def run():
+def run(seed):
     for key in ("BIGSMALL_VLM_ALLOW_PAID_CALL", "OPENAI_API_KEY", "HF_TOKEN"):
         os.environ.pop(key, None)
-    preflight()
+    preflight(seed)
     for task in TASKS[:3]:
-        group = BASE / "paired" / task / "seed-0"
+        group = BASE / "paired" / task / f"seed-{seed}"
         rows = []
         for method in VARIANTS:
             path = group / method
@@ -97,7 +106,7 @@ def run():
                 if (path / "record.json").exists():
                     row = read_json(path / "record.json")
                 else:
-                    row = execute(path, task, 0, method, "c2")
+                    row = execute(path, task, seed, method, "c2")
                 if (
                     row["cloud_calls"]
                     or row["cloud_cost_nusd"]
@@ -115,10 +124,12 @@ def run():
             raise RuntimeError("unmatched C2 layout or scene")
         save(
             group / "matched.json",
-            dict(task=task, seed=0, runs=[r["run_id"] for r in rows], **match),
+            dict(task=task, seed=seed, runs=[r["run_id"] for r in rows], **match),
         )
         export_cells()
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, choices=(0, 1), default=0)
+    run(parser.parse_args().seed)
