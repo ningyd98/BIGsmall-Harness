@@ -29,6 +29,7 @@ DEFAULT_ONLINE_SCAN_PATHS: tuple[str, ...] = (
     "src/bigsmall_harness/middleware",
     "src/bigsmall_harness/integrations/robodojo",
     "integrations/robodojo/xpolicy",
+    "integrations/robodojo/xpolicy_v17",
     "src/bigsmall_harness/tools/toolkit.py",
     "src/bigsmall_harness/tools/mcp_bridge.py",
     "src/bigsmall_harness/app",

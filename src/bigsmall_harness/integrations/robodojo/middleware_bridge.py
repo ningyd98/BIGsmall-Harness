@@ -459,3 +459,121 @@ class MiddlewareBridge:
             history += "\n" + self._relocalize
             self._relocalize = ""
         return history, images
+
+
+@dataclass(frozen=True)
+class VisualVerdict:
+    outcome: str
+    confidence: float
+    evidence: str
+
+
+@dataclass(frozen=True)
+class Effect:
+    prior_outcome: str
+    evidence: str
+    confidence: float
+    head_energy: float
+    wrist_energy: float
+    arrival_error_m: float
+    lift_m: float
+    tracking_miss_fraction: float
+    grip_feedback: float
+
+
+class ZeroGTVisualEffectVerifier:
+    """Joint evidence from RGB, measured jaw travel and a separate visual review.
+
+    The evaluator's solver counts stay offline. Online tracking misses are a proxy,
+    not a claim about private IK results. Jaw feedback alone never proves contact.
+    """
+
+    @staticmethod
+    def audit_ik(accepted: list[bool], start: int, stop: int) -> dict[str, int | float | bool]:
+        """Post-episode solver audit in the evaluator, never an input to the policy."""
+        if not 0 <= start < stop or stop * 2 > len(accepted):
+            raise ValueError("invalid solver interval")
+        calls = (stop - start) * 2
+        rejected = accepted[start * 2 : stop * 2].count(False)
+        ratio = rejected / calls
+        return dict(
+            calls=calls, rejected=rejected, rejection_rate=ratio, over_threshold=ratio > 0.15
+        )
+
+    @staticmethod
+    def energy(before: np.ndarray, after: np.ndarray, uv: tuple[int, int], radius: int) -> float:
+        x, y = uv
+        region = np.s_[max(0, y - radius) : y + radius, max(0, x - radius) : x + radius]
+        delta = np.abs(before[region].astype(float) - after[region].astype(float))
+        if not delta.size:
+            return 0.0
+        return float(np.maximum(delta - 8, 0).mean() / 255)
+
+    def verify(
+        self,
+        *,
+        kind: str,
+        before: dict[str, np.ndarray],
+        after: dict[str, np.ndarray],
+        uv: tuple[int, int],
+        arm: str,
+        arrival_error_m: float,
+        lift_m: float,
+        tracking_miss_fraction: float,
+        grip_feedback: float,
+        judgment: VisualVerdict,
+        overlap: float | None = None,
+        occupancy: float = 0.0,
+    ) -> Effect:
+        wrist = f"cam_{arm}_wrist"
+        head = self.energy(before["cam_head"], after["cam_head"], uv, 48)
+        hand = self.energy(before[wrist], after[wrist], (320, 240), 108)
+        pick = kind == "APPROACH_AND_GRASP"
+        place = kind == "MOVE_AND_PLACE"
+        grip_ok = (not pick or grip_feedback < 0.86) and (not place or grip_feedback > 0.75)
+        tracking = (
+            0 <= arrival_error_m < 0.025
+            and 0 <= tracking_miss_fraction <= 0.15
+            and (not pick or lift_m > 0.045)
+            and grip_ok
+        )
+        outcome = "uncertain"
+        reason = judgment.evidence
+        if not tracking:
+            outcome = "failed"
+            reason = "short motion, untracked pose or jaw mismatch"
+        elif (
+            pick
+            and overlap is not None
+            and overlap > 0.63
+            and occupancy > 0.08
+            and grip_feedback > 0.002
+            and head > 0.009
+            and hand > 0.009
+            and lift_m > 0.075
+        ):
+            outcome = "succeeded"
+            reason = "persistent wrist silhouette and nonempty jaw during lift"
+        elif pick and overlap is not None and overlap < 0.42 and grip_feedback < 0.002:
+            outcome = "failed"
+            reason = "lost wrist silhouette after closure"
+        elif judgment.confidence >= 0.65 and judgment.outcome == "failed":
+            outcome = "failed"
+        elif (
+            judgment.confidence >= 0.8
+            and judgment.outcome == "succeeded"
+            and head > 0.009
+            and hand > 0.009
+        ):
+            outcome = "succeeded"
+        return Effect(
+            outcome,
+            reason,
+            judgment.confidence,
+            head,
+            hand,
+            arrival_error_m,
+            lift_m,
+            tracking_miss_fraction,
+            grip_feedback,
+        )

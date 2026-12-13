@@ -1,0 +1,4 @@
+model: Qwen3.5-9B-MLX-4bit
+mode: edge
+max_cloud_calls_per_episode: 0
+image_width: 384

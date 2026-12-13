@@ -1,0 +1,14 @@
+policy_name: bigsmall_harness_v17
+protocol: ws
+host: localhost
+port: 28317
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: ee
+gpu_id: null
+eval_batch: false
+agent_config: configs/agents/v17_robodojo_M_edge_9b.yaml
+telemetry_dir: results/v17_robodojo
