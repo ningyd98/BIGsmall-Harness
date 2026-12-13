@@ -1,6 +1,7 @@
 """Reconcile post-authentication C1 receipts and compute matched estimates offline."""
 
 import argparse
+import csv
 import json
 import sqlite3
 from collections import Counter, defaultdict
@@ -237,6 +238,150 @@ def add_videos(videos, records):
             )
 
 
+def read_interruption(path, frozen, receipts):
+    """Score a stopped free attempt once. Never invent terminal frames or timings."""
+    row = read_json(path)
+    attempt = read_json(path.with_name("attempt.json"))
+    run = row["run_id"]
+    hashes = attempt.get("evidence_sha256") or {}
+    journal = path.with_name("routing_trace.jsonl")
+    require(
+        row["phase"] == "formal"
+        and row["method"] == METHODS[0]
+        and run == path.parent.name
+        and all(row[k] == attempt[k] for k in ("run_id", "method", "task", "seed", "phase"))
+        and row["commit"] == frozen["frozen_c1_commit"]
+        and row["source_hash"] == frozen["source_hash"]
+        and row["config_hash"] == frozen["config_hashes"][METHODS[0]]
+        and attempt["commit"] == row["commit"]
+        and attempt.get("official_result") is None
+        and not receipts.get(run),
+        "interruption evidence",
+    )
+    out = {k: row[k] for k in ("task", "seed", "method", "run_id", "phase")}
+    out.update(score=0.0, success=0, error=1, matched=False, cloud_calls=0, cloud_cost_nusd=0)
+    if not journal.exists():
+        # The simulator's shell may exit cleanly when initialization failed.
+        # Check the missing asset path and an explicit zero-step attempt.
+        log = path.with_name("eval.log").read_text(errors="replace")
+        require(
+            attempt.get("steps") == 0
+            and attempt.get("episode") is None
+            and attempt["videos"] == []
+            and attempt["telemetry"] == []
+            and not list(path.parent.glob("episode-*.json"))
+            and any(
+                "FileNotFoundError:" in line
+                and line.rstrip()
+                .rstrip("'")
+                .endswith(f"/Assets/Eval_Layout/RoboDojo/arx_x5_16gb/{row['seed']}")
+                for line in log.splitlines()
+            ),
+            "missing layout evidence",
+        )
+        out.update(
+            interruption="missing_layout",
+            local_steps=0,
+            local_nusd=0,
+            local_failures=0,
+            local_507=0,
+            vlm_calls=0,
+            steps=0,
+        )
+        return out
+    require(
+        attempt.get("status") == "interrupted"
+        and attempt["cloud_cost_nusd"] == attempt["cloud_calls"] == 0
+        and str(path.resolve()) in hashes
+        and str(journal.resolve()) in hashes
+        and all(digest(Path(p)) == sha for p, sha in hashes.items()),
+        "interruption evidence",
+    )
+    calls = [json.loads(line) for line in journal.read_text().splitlines()]
+    require(
+        len(calls) == attempt["local_requests"]
+        and all(
+            c["route_tier"] == "local"
+            and c["cloud_cost_nusd"] == c["cloud_calls"] == 0
+            and not c.get("receipts")
+            for c in calls
+        ),
+        "interrupted local accounting",
+    )
+    out.update(
+        interruption="coordinator_exit",
+        vlm_calls=len(calls),
+        local_steps=len(calls),
+        local_nusd=0,
+        local_failures=sum(bool(c.get("error")) for c in calls),
+        local_507=sum(c.get("http_status") == 507 for c in calls),
+        last_observed_frames=attempt["last_observed_frames"],
+        coordinator_exit=attempt["coordinator_exit"],
+    )
+    return out
+
+
+def denominators(rows):
+    """Distinguish all starts from first attempts and layout-matched triplets."""
+    formal = sorted((r for r in rows if r["phase"] == "formal"), key=lambda r: r["run_id"])
+    first = {}
+    for row in formal:
+        first.setdefault((row["task"], row["seed"], row["method"]), row)
+    paired = [r for r in formal if r["matched"]]
+    scheduled = {(r["task"], r["seed"], r["method"]) for r in paired}
+    summaries = []
+    for name, scope in (
+        ("all_attempts", formal),
+        ("first_attempt_per_cell", list(first.values())),
+        ("first_attempt_paired_layouts", [r for key, r in first.items() if key in scheduled]),
+        ("completed_triplets", paired),
+        ("completed_nonzero_seeds", [r for r in paired if r["seed"] != 0]),
+    ):
+        for method in METHODS:
+            group = [r for r in scope if r["method"] == method]
+            if not group:
+                continue
+            summaries.append(
+                dict(
+                    scope=name,
+                    method=method,
+                    episodes=len(group),
+                    matched=sum(r["matched"] for r in group),
+                    errors=sum(r["error"] for r in group),
+                    mean_score=sum(r["score"] for r in group) / len(group),
+                    sr=sum(r["success"] for r in group) / len(group),
+                    cloud_calls=sum(r["cloud_calls"] for r in group),
+                    cloud_cost_nusd=sum(r["cloud_cost_nusd"] for r in group),
+                    local_steps=sum(r["local_steps"] for r in group),
+                    local_failures=sum(r["local_failures"] for r in group),
+                )
+            )
+    return summaries
+
+
+def reconcile_flags(out, cells):
+    """A matched folder can contain an earlier interruption outside matched.json."""
+    path = out / "formal-cells.csv"
+    with path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    known = {r["run_id"]: r for r in cells if r["phase"] == "formal"}
+    require(Counter(r["run_id"] for r in rows) == Counter(known.keys()), "formal run ids")
+    for row in rows:
+        audited = known[row["run_id"]]
+        require(
+            int(row["cloud_cost_nusd"]) == audited["cloud_cost_nusd"]
+            and int(row["success"]) == audited["success"]
+            and float(row["score"]) == audited["score"]
+            and row["method"] == audited["method"]
+            and int(row["seed"]) == audited["seed"]
+            and row["task"] == audited["task"],
+            "formal metrics",
+        )
+        row["matched"] = audited["matched"]
+    if rows:
+        csv_out(path, rows, ["run_id", "matched"])
+
+
 def run(root):
     out = root / "validation"
     receipts, totals = audit_ledger(root)
@@ -292,13 +437,27 @@ def run(root):
         add_videos(videos, [rec])
     for row in cells:
         row["matched"] = row["run_id"] not in unmatched
-    started = Counter(read_json(p)["run_id"] for p in root.glob("*/*/seed-*/*/*/start.json"))
+    completed = {r["run_id"] for r in cells}
+    started = Counter()
+    interruptions = []
+    for path in sorted(root.glob("*/*/seed-*/*/*/start.json")):
+        run_id = read_json(path)["run_id"]
+        started[run_id] += 1
+        if run_id not in completed:
+            row = read_interruption(path, meta, receipts)
+            interruptions.append(row)
+            unmatched.append(run_id)
+            cells.append(row)
+    require(all(n == 1 for n in started.values()), "duplicate start")
     require(
         started == Counter(x["run_id"] for x in cells),
         "incomplete attempts: retain original denominator and interruption records",
     )
     require(set(receipts) - {"probe"} <= set(started), "unattributed requests")
+    reconcile_flags(out, cells)
     for name, rows in (
+        ("stage2-denominators", denominators(cells)),
+        ("stage2-interrupted", interruptions),
         ("stage2-summary", all_summaries),
         ("stage2-comparisons", comparisons),
         ("stage2-layouts", views),
@@ -309,6 +468,9 @@ def run(root):
     result = dict(
         started=len(started),
         matched=len(views),
+        formal_started=sum(r["phase"] == "formal" for r in cells),
+        formal_triplets=sum(v["phase"] == "formal" for v in views),
+        interrupted=len(interruptions),
         unpaired_run_ids=unmatched,
         videos=len(videos),
         frames=sum(v["frames"] for v in videos),

@@ -309,7 +309,43 @@ def resume_first_group(ledger):
     matrix.tables()
 
 
-def formal(ledger, previous):
+def validate_continuation(folder, ledger):
+    """Only retry a fully documented, unbilled interruption before any cloud cell."""
+    starts = list(folder.glob("*/*/start.json"))
+    if not starts:
+        return
+    if len(starts) != 1 or list(folder.glob("*/record.json")):
+        raise BudgetDenied("review existing attempts")
+    attempt = starts[0].parent
+    record = ep.read_json(attempt / "attempt.json")
+    first = ep.read_json(starts[0])
+    hold = ep.read_json(attempt / "original-reservation.json")
+    if (
+        record.get("status") != "interrupted"
+        or record["run_id"] != first["run_id"]
+        or record["run_id"] != attempt.name
+        or record["commit"] != FROZEN
+        or record["method"] != ep.METHODS[0]
+        or record["phase"] != "formal"
+        or record["cloud_calls"] != 0
+        or record["cloud_cost_nusd"] != 0
+        or record.get("official_result") is not None
+        or not record.get("evidence_sha256")
+        or any(ep.digest(Path(p)) != sha for p, sha in record["evidence_sha256"].items())
+        or any(row["run_id"] == record["run_id"] for row in ledger.receipts())
+        or hold["before"] != routing.export(ledger)["committed_nusd"]
+        or hold["methods"] != list(ep.METHODS)
+    ):
+        raise BudgetDenied("unverified interruption")
+
+
+def available_seeds():
+    """Only inspect the public seed directory names, never the scene files."""
+    parent = ep.REPO / "Assets/Eval_Layout/RoboDojo/arx_x5_16gb"
+    return {int(p.name) for p in parent.iterdir() if p.name.isdecimal() and p.is_dir()}
+
+
+def formal(ledger, previous, *, single_group=False):
     gate = ep.read_json(R / "smoke/gate.json")
     if (
         not gate["passed"]
@@ -319,16 +355,24 @@ def formal(ledger, previous):
         raise BudgetDenied("not qualified")
     schedule = [(t, s) for s in range(gate["seeds"]) for t in ep.TASKS]
     ep.save(R / "formal/schedule.json", schedule)
+    public = available_seeds()
     for task, seed in schedule:
         marker = R / "formal" / task / f"seed-{seed}" / "matched.json"
         if marker.exists():
             for m in ep.METHODS:
                 matrix.validate(ep.read_json(marker.parent / m / "record.json"), ledger)
             continue
+        if seed not in public:
+            print("unavailable public seed", seed, flush=True)
+            return
+        if single_group:
+            validate_continuation(marker.parent, ledger)
         one_group("formal", task, seed, ledger, gate["reserve_nusd"])
         summary = summarize(ledger, previous)
         matrix.tables()
         print("completed", task, seed, summary["charged_nusd"], flush=True)
+        if single_group:
+            return
 
 
 def run(phase, original):
@@ -360,7 +404,7 @@ def run(phase, original):
                     if phase == "resume-local":
                         resume_first_group(ledger)
                         summarize(ledger, previous)
-                    formal(ledger, previous)
+                    formal(ledger, previous, single_group=phase == "next-group")
             except Exception as exc:
                 ep.save(R / phase / "interruption.json", dict(error=type(exc).__name__))
                 raise
@@ -371,7 +415,9 @@ def run(phase, original):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["verify", "smoke", "formal", "resume-local"])
+    parser.add_argument(
+        "phase", choices=["verify", "smoke", "formal", "resume-local", "next-group"]
+    )
     parser.add_argument("original", type=Path)
     args = parser.parse_args()
     try:

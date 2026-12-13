@@ -171,3 +171,154 @@ def test_resume_requires_fresh_unbilled_visual_reply(driver, tmp_path, image, ag
     else:
         with pytest.raises(driver.BudgetDenied):
             driver.check_ready(marker)
+
+
+def test_next_group_stops_after_one_triplet(driver, tmp_path, monkeypatch):
+    driver.ep.save(tmp_path / "smoke/gate.json", {"passed": True, "seeds": 4, "reserve_nusd": 1})
+    driver.ep.save(tmp_path / "probe.json", {"http_status": 200})
+    monkeypatch.setattr(driver, "available_seeds", lambda: {0, 1, 2})
+    invoked = []
+    monkeypatch.setattr(driver, "one_group", lambda *args: invoked.append(args[1:3]))
+    monkeypatch.setattr(driver, "summarize", lambda *args: {"charged_nusd": 0})
+    monkeypatch.setattr(driver.matrix, "tables", lambda: None)
+    driver.formal(None, None, single_group=True)
+    assert invoked == [(driver.ep.TASKS[0], 0)]
+
+
+def test_free_interruption_requires_unmodified_trace_and_zero_charges(driver, tmp_path):
+    import v17_stage2_results as stats
+
+    method = driver.ep.METHODS[0]
+    parent = tmp_path / "task/seed-1"
+    attempt = parent / method / "run1"
+    attempt.mkdir(parents=True)
+    start = attempt / "start.json"
+    journal = attempt / "routing_trace.jsonl"
+    first = dict(
+        method=method,
+        run_id=attempt.name,
+        phase="formal",
+        task="task",
+        seed=1,
+        commit=driver.FROZEN,
+        source_hash="source",
+        config_hash="config",
+    )
+    driver.ep.save(start, first)
+    journal.write_text(json.dumps(dict(route_tier="local", cloud_cost_nusd=0, cloud_calls=0)))
+    frozen = dict(
+        frozen_c1_commit=driver.FROZEN, source_hash="source", config_hashes={method: "config"}
+    )
+    driver.ep.save(
+        attempt / "attempt.json",
+        dict(
+            **first,
+            status="interrupted",
+            official_result=None,
+            cloud_calls=0,
+            cloud_cost_nusd=0,
+            local_requests=1,
+            coordinator_exit=143,
+            last_observed_frames=7,
+            evidence_sha256={str(f): driver.ep.digest(f) for f in (start, journal)},
+        ),
+    )
+    driver.ep.save(attempt / "original-reservation.json", dict(before=0, methods=driver.ep.METHODS))
+    ledger = driver.ResponsesLedger(tmp_path / "ledger.sqlite3")
+    driver.validate_continuation(parent, ledger)
+    zero = stats.read_interruption(start, frozen, {})
+    assert zero["score"] == 0 and zero["local_steps"] == 1 and not zero["matched"]
+    assert "steps" not in zero and "elapsed_s" not in zero
+    with pytest.raises(ValueError, match="interruption evidence"):
+        stats.read_interruption(start, frozen, {"run1": [{}]})
+    journal.write_text("changed")
+    with pytest.raises(driver.BudgetDenied):
+        driver.validate_continuation(parent, ledger)
+    with pytest.raises(ValueError, match="interruption evidence"):
+        stats.read_interruption(start, frozen, {})
+
+
+def test_original_and_replacement_use_different_denominators(driver, tmp_path):
+    import csv
+
+    import v17_stage2_results as stats
+
+    a = dict(
+        method=driver.ep.METHODS[0],
+        task="task",
+        seed=1,
+        phase="formal",
+        score=0,
+        success=0,
+        error=1,
+        matched=False,
+        cloud_calls=0,
+        cloud_cost_nusd=0,
+        local_steps=6,
+        local_failures=0,
+        run_id="run1",
+    )
+    b = dict(a, run_id="run2", score=100, success=1, error=0, matched=True, local_steps=25)
+    smoke = dict(b, phase="smoke", run_id="probe-run")
+    rows = [b, smoke, a]
+    scopes = {r["scope"]: r for r in stats.denominators(rows)}
+    assert scopes["all_attempts"]["mean_score"] == 50
+    assert scopes["first_attempt_per_cell"]["mean_score"] == 0
+    assert scopes["completed_triplets"]["mean_score"] == 100
+    assert scopes["all_attempts"]["local_steps"] == 31
+    driver.matrix.csv_out(tmp_path / "formal-cells.csv", [dict(a, matched=True), b], ["run_id"])
+    stats.reconcile_flags(tmp_path, rows)
+    with (tmp_path / "formal-cells.csv").open() as f:
+        assert [r["matched"] for r in csv.DictReader(f)] == ["False", "True"]
+    with pytest.raises(ValueError, match="formal run ids"):
+        stats.reconcile_flags(tmp_path, [b])
+
+
+def test_missing_seed_prevents_new_dispatch(driver, tmp_path, monkeypatch):
+    driver.ep.save(tmp_path / "smoke/gate.json", {"passed": True, "seeds": 4, "reserve_nusd": 1})
+    driver.ep.save(tmp_path / "probe.json", {"http_status": 200})
+    monkeypatch.setattr(driver.ep, "REPO", tmp_path)
+    (tmp_path / "Assets/Eval_Layout/RoboDojo/arx_x5_16gb/1").mkdir(parents=True)
+    assert driver.available_seeds() == {1}
+    monkeypatch.setattr(driver, "one_group", lambda *args: pytest.fail("started missing seed"))
+    driver.formal(None, None, single_group=True)
+
+
+def test_zero_step_failure_must_identify_the_missing_seed(driver, tmp_path):
+    import v17_stage2_results as stats
+
+    method = driver.ep.METHODS[0]
+    attempt = tmp_path / "run"
+    attempt.mkdir()
+    start = attempt / "start.json"
+    first = dict(
+        method=method,
+        run_id=attempt.name,
+        phase="formal",
+        task="task",
+        seed=3,
+        commit=driver.FROZEN,
+        source_hash="src",
+        config_hash="cfg",
+    )
+    frozen = dict(frozen_c1_commit=driver.FROZEN, source_hash="src", config_hashes={method: "cfg"})
+    driver.ep.save(start, first)
+    driver.ep.save(
+        attempt / "attempt.json",
+        dict(
+            **first,
+            steps=0,
+            episode=None,
+            official_result=None,
+            videos=[],
+            telemetry=[],
+            exit_code=0,
+        ),
+    )
+    log = attempt / "eval.log"
+    log.write_text("FileNotFoundError: '/Assets/Eval_Layout/RoboDojo/arx_x5_16gb/3'")
+    row = stats.read_interruption(start, frozen, {})
+    assert row["interruption"] == "missing_layout" and not row["matched"] and not row["vlm_calls"]
+    log.write_text("FileNotFoundError: '/Assets/Eval_Layout/RoboDojo/arx_x5_16gb/30'")
+    with pytest.raises(ValueError, match="missing layout evidence"):
+        stats.read_interruption(start, frozen, {})
