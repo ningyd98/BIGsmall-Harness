@@ -88,7 +88,7 @@ def export_cells():
             data = {k: start[k] for k in ("task", "method", "seed", "run_id")}
             data.update(score=0, success=0, error=True, cloud_cost_nusd=0)
             save(path.parent / "interruption.json", data)
-        data.update(matched=marker.is_file())
+        data.update(matched=marker.is_file() and start["run_id"] in read_json(marker)["runs"])
         rows.append(data)
     csv_out(BASE / "paired-vla-results.csv", rows, ["task", "method", "seed", "score", "success"])
 

@@ -175,6 +175,8 @@ def manifest():
         ext: sum(k.endswith(ext) for k in files)
         for ext in (".mp4", ".csv", ".json", ".sqlite3", ".jsonl", ".jpg")
     }
+    counts[".tmp.mp4"] = sum(name.endswith(".tmp.mp4") for name in files)
+    counts["final_mp4"] = counts[".mp4"] - counts[".tmp.mp4"]
     save(target, dict(algorithm="sha256", counts=counts, files=files))
     print(len(files), counts, digest(target))
 
