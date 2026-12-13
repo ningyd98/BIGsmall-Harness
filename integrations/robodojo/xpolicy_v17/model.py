@@ -1,5 +1,6 @@
 """Single-environment EE inference on the CPU policy server."""
 
+import os
 from pathlib import Path
 
 from XPolicyLab.model_template import ModelTemplate
@@ -15,9 +16,14 @@ class Model(ModelTemplate):
         ):
             raise ValueError("this adapter requires dual-arm 16D EE control")
         directory = Path(model_cfg["telemetry_dir"])
-        from bigsmall_harness.integrations.robodojo.hybrid import HybridPolicy
+        if os.getenv("BIGSMALL_V17_PHASE") == "c2":
+            from bigsmall_harness.integrations.robodojo.vla_hybrid import VLAEpisodePolicy
 
-        self.model = HybridPolicy(model_cfg["agent_config"], directory)
+            self.model = VLAEpisodePolicy(model_cfg["agent_config"], directory)
+        else:
+            from bigsmall_harness.integrations.robodojo.hybrid import HybridPolicy
+
+            self.model = HybridPolicy(model_cfg["agent_config"], directory)
 
     def reset(self):
         self.model.reset()
